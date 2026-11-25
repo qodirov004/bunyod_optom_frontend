@@ -61,7 +61,7 @@ export const useCashOverview = () => {
 export const useAllClientDebts = () => {
   const { data, isLoading: isLoadingDebts, error: debtsError } = useQuery({
     queryKey: ['cash', 'client-debts'],
-    queryFn: cashApi.getAllClientDebts
+    queryFn: () => cashApi.getAllClientDebts()
   });
   
   const { data: clientsData, isLoading: isLoadingClients } = useClients();

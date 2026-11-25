@@ -27,6 +27,7 @@ import {
   AppstoreOutlined,
   BarsOutlined,
   DownOutlined,
+  ShopOutlined,
 } from '@ant-design/icons'
 import { useRouter, usePathname } from 'next/navigation'
 import { useClients } from '../../hooks/useClients'
@@ -132,18 +133,33 @@ export const ClientsPage: React.FC = () => {
       responsive: ['sm'] as Breakpoint[],
     },
     {
-      title: 'Mijoz',
-      dataIndex: 'first_name',
-      key: 'first_name',
-      render: (_, record: Client) => `${record.first_name} ${record.last_name}`,
+      title: 'Kompaniya / Mijoz',
+      key: 'companyClient',
       fixed: 'left' as const,
-      width: 150,
+      width: 220,
+      render: (_, record: Client) => {
+        const companyName = record.company?.trim();
+        const fullName = `${record.first_name || ''} ${record.last_name || ''}`.trim();
+        const primary = companyName || fullName || '-';
+        const sub = companyName && fullName && companyName.toLowerCase() !== fullName.toLowerCase() ? fullName : '';
+        return (
+          <div style={{ display: 'flex', alignItems: 'center' }}>
+            <Avatar 
+              icon={companyName ? <ShopOutlined /> : <UserOutlined />} 
+              style={{ marginRight: 8, backgroundColor: companyName ? '#1890ff' : undefined, flexShrink: 0 }} 
+            />
+            <div>
+              <div style={{ fontWeight: 600 }}>{primary}</div>
+              {sub && <div style={{ fontSize: '12px', color: '#8c8c8c' }}>{sub}</div>}
+            </div>
+          </div>
+        );
+      },
     },
     {
-      title: 'Kompaniya',
-      dataIndex: 'company',
-      key: 'company',
-      render: (company: string) => company || '-',
+      title: "Mas'ul shaxs",
+      key: 'responsiblePerson',
+      render: (_, record: Client) => `${record.first_name || ''} ${record.last_name || ''}`.trim() || '-',
       responsive: ['md'] as Breakpoint[],
     },
     {
@@ -220,19 +236,28 @@ export const ClientsPage: React.FC = () => {
             <div className={styles.cardContent}>
               <Avatar
                 size={64}
-                icon={<UserOutlined />}
+                icon={client.company ? <ShopOutlined /> : <UserOutlined />}
                 style={{ backgroundColor: '#1890ff' }}
                 className={styles.clientAvatar}
               />
               <div className={styles.clientInfo}>
                 <Title level={5} className={styles.clientName}>
-                  {`${client.first_name} ${client.last_name}`}
+                  {client.company || `${client.first_name} ${client.last_name}`}
                 </Title>
+                {client.company && `${client.first_name || ''} ${client.last_name || ''}`.trim() && (
+                  <Text type="secondary" style={{ fontSize: '12px' }}>
+                    {`${client.first_name} ${client.last_name}`}
+                  </Text>
+                )}
               </div>
               <div className={styles.clientDetails}>
                 <div className={styles.detailItem}>
                   <Text type="secondary">Kompaniya:</Text>
                   <Text>{client.company || '-'}</Text>
+                </div>
+                <div className={styles.detailItem}>
+                  <Text type="secondary">Mas'ul shaxs:</Text>
+                  <Text>{`${client.first_name || ''} ${client.last_name || ''}`.trim() || '-'}</Text>
                 </div>
                 <div className={styles.detailItem}>
                   <Text type="secondary">Telefon:</Text>

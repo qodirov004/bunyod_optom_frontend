@@ -157,11 +157,16 @@ const ClientDetail = () => {
     if (amount === undefined || amount === null) return "0";
     return amount.toLocaleString();
   };
+
+  const companyName = client.company?.trim();
+  const fullName = `${client.first_name || ''} ${client.last_name || ''}`.trim();
+  const primaryName = companyName || fullName || 'Mijoz';
+  const directorName = companyName && fullName && companyName.toLowerCase() !== fullName.toLowerCase() ? fullName : '';
   
   return (
     <DashboardLayout 
-      title={`${client.first_name} ${client.last_name}`} 
-      subtitle="Mijoz ma'lumotlari"
+      title={primaryName} 
+      subtitle={directorName ? `${directorName} (Direktor / Mas'ul shaxs)` : "Mijoz ma'lumotlari"}
       extra={
         <Space>
           <Button icon={<ArrowLeftOutlined />} onClick={handleBack}>
@@ -187,15 +192,17 @@ const ClientDetail = () => {
               <div className="client-header">
                 <Avatar 
                   size={80} 
-                  icon={<UserOutlined />}
+                  icon={companyName ? <ShopOutlined /> : <UserOutlined />}
                   style={{ backgroundColor: '#1890ff' }}
                 />
                 <div className="client-title">
-                  <Title level={3}>
-                    {client.first_name} {client.last_name}
+                  <Title level={3} style={{ marginBottom: 4 }}>
+                    {primaryName}
                   </Title>
-                  {client.company && (
-                    <Text type="secondary">{client.company}</Text>
+                  {directorName && (
+                    <Text type="secondary" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <UserOutlined /> {directorName}
+                    </Text>
                   )}
                 </div>
               </div>
@@ -220,17 +227,22 @@ const ClientDetail = () => {
                 <Descriptions.Item 
                   label={<div><UserOutlined /> ID</div>}
                 >{client.id}</Descriptions.Item>
+                {companyName && (
+                  <Descriptions.Item 
+                    label={<div><ShopOutlined /> Kompaniya</div>}
+                  >{companyName}</Descriptions.Item>
+                )}
+                {fullName && (
+                  <Descriptions.Item 
+                    label={<div><UserOutlined /> Mas'ul shaxs / Direktor</div>}
+                  >{fullName}</Descriptions.Item>
+                )}
                 <Descriptions.Item 
                   label={<div><PhoneOutlined /> Telefon</div>}
                 >{client.number || 'Mavjud emas'}</Descriptions.Item>
                 <Descriptions.Item 
                   label={<div><HomeOutlined /> Shahar</div>}
                 >{client.city || 'Mavjud emas'}</Descriptions.Item>
-                {client.company && (
-                  <Descriptions.Item 
-                    label={<div><ShopOutlined /> Kompaniya</div>}
-                  >{client.company}</Descriptions.Item>
-                )}
                 {client.email && (
                   <Descriptions.Item label="Email">{client.email}</Descriptions.Item>
                 )}

@@ -4,7 +4,8 @@ import {
   fetchAllRays, 
   completeAllRays, 
   returnTripFromHistory,
-  completeRace
+  completeRace,
+  CompleteRacePayload
 } from '../api/freight/freightapi'
 import { raysType, RaysResponseType, TripFormValues } from '../types/freight'
 import { message } from 'antd'
@@ -46,8 +47,8 @@ export const useRaysHistory = () => {
 export const useCompleteRace = () => {
   const queryClient = useQueryClient()
   
-  return useMutation<any, Error, number>({
-    mutationFn: completeRace,
+  return useMutation<any, Error, number | { id: number; payload?: CompleteRacePayload }>({
+    mutationFn: (arg) => typeof arg === 'number' ? completeRace(arg) : completeRace(arg.id, arg.payload),
     onSuccess: () => {
       message.success('Reys muvaffaqiyatli yakunlandi')
       queryClient.invalidateQueries()

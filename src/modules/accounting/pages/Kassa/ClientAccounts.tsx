@@ -25,6 +25,8 @@ interface ClientDebt {
   fullname: string;
   client_company?: string | null;
   trip_id: string | number;
+  rays_id?: number | null;
+  rays_history_id?: number | null;
   date: string;
   expected_uzs?: number;
   paid_uzs?: number;
@@ -34,9 +36,12 @@ interface ClientDebt {
   remaining_usd: number;
 }
 interface PaymentHistory {
+  _uid?: string;
   id: number;
   client_name: string;
-  payment_name: string;
+  client_company?: string | null;
+  payment_name?: string | null;
+  payment_way_name?: string | null;
   driver_name: string | null;
   amount: number;
   amount_in_usd: string;
@@ -53,13 +58,14 @@ interface PaymentHistory {
   remaining_uzs?: number;
   is_debt: boolean;
   created_at: string;
-  moved_at: string;
+  moved_at?: string;
   client: number;
   rays: number | null;
   rays_history: number | null;
+  rays_display_id?: number | null;
   product: number | null;
   driver: number | null;
-  currency: number;
+  currency: number | string;
   payment_way: number;
   cashier: number | null;
 }
@@ -82,7 +88,11 @@ const getClientDirectorSubname = (d?: Partial<ClientDebt> | null): string | null
   return company && full && company.toLowerCase() !== full.toLowerCase() ? full : null;
 };
 
-const ClientAccounts: React.FC = () => {
+interface ClientAccountsProps {
+  isActive?: boolean;
+}
+
+const ClientAccounts: React.FC<ClientAccountsProps> = ({ isActive }) => {
   const queryClient = useQueryClient();
   const { data: clientsData, isLoading: isClientsLoading } = useClients();
   const [debts, setDebts] = useState<ClientDebt[]>([]);
@@ -100,7 +110,7 @@ const ClientAccounts: React.FC = () => {
 
   // Filter states
   const [searchValue, setSearchValue] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'debt' | 'paid'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'debt' | 'paid'>('debt');
 
   // Stats
   const [totalStats, setTotalStats] = useState({
@@ -196,10 +206,11 @@ const ClientAccounts: React.FC = () => {
   };
 
   // Powerful refresh function with cache busting
-  const forceRefreshData = async () => {
+  const forceRefreshData = async (mode: 'all' | 'debt' | 'paid' = statusFilter) => {
     try {
       setRefreshing(true);
-      const response = await axiosInstance.get(`/casa/all-debts/`);
+      const endpoint = mode === 'debt' ? '/casa/all-debts/' : '/casa/all-debts/?include_paid=true';
+      const response = await axiosInstance.get(endpoint);
       const { debtsWithKey, stats } = processDebtsResponse(response.data);
 
       setDebts(debtsWithKey);
@@ -208,7 +219,7 @@ const ClientAccounts: React.FC = () => {
       if (debtsWithKey.length > 0) {
         message.success("Ma'lumotlar yangilandi");
       } else {
-        message.info("Hozircha qarz yozuvlari yo'q");
+        message.info("Hozircha qarzdorlik yozuvlari yo'q");
       }
     } catch (error) {
       console.error('Error refreshing data:', error);
@@ -228,11 +239,14 @@ const ClientAccounts: React.FC = () => {
     }
   };
 
-  const fetchDebts = async () => {
+  const fetchDebts = async (mode: 'all' | 'debt' | 'paid' = statusFilter) => {
     try {
       setLoading(true);
-      await fetchPaymentMethods();
-      const response = await axiosInstance.get(`/casa/all-debts/`);
+      if (paymentMethods.length === 0) {
+        await fetchPaymentMethods();
+      }
+      const endpoint = mode === 'debt' ? '/casa/all-debts/' : '/casa/all-debts/?include_paid=true';
+      const response = await axiosInstance.get(endpoint);
       const { debtsWithKey, stats } = processDebtsResponse(response.data);
 
       setDebts(debtsWithKey);
@@ -255,9 +269,27 @@ const ClientAccounts: React.FC = () => {
     }
   };
 
+  const wasActiveRef = React.useRef<boolean | undefined>(isActive);
+
   useEffect(() => {
-    fetchDebts();
-  }, []);
+    fetchDebts(statusFilter);
+  }, [statusFilter]);
+
+  useEffect(() => {
+    if (isActive && wasActiveRef.current === false) {
+      fetchDebts(statusFilter);
+    }
+    wasActiveRef.current = isActive;
+  }, [isActive, statusFilter]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onRefresh = () => {
+      fetchDebts(statusFilter);
+    };
+    window.addEventListener('kassa:refresh-debts', onRefresh);
+    return () => window.removeEventListener('kassa:refresh-debts', onRefresh);
+  }, [statusFilter]);
 
   // Apply filters when search value, statusFilter, or debts changes
   useEffect(() => {
@@ -289,15 +321,34 @@ const ClientAccounts: React.FC = () => {
     setHistoryLoading(true);
     setSelectedClientName(clientName);
     try {
-      const response = await axiosInstance.get('/casahistory/');
-      const historyList: PaymentHistory[] = Array.isArray(response.data)
-        ? response.data
-        : (response.data?.results || []);
-      const filteredHistory = historyList
-        .filter((item) => item.client === clientId)
-        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+      const [histRes, modRes] = await Promise.allSettled([
+        axiosInstance.get('/casahistory/'),
+        axiosInstance.get(`/casa/?client=${clientId}`)
+      ]);
 
-      setClientHistory(filteredHistory);
+      const rawHistory: PaymentHistory[] =
+        histRes.status === 'fulfilled'
+          ? (Array.isArray(histRes.value.data) ? histRes.value.data : (histRes.value.data?.results || []))
+          : [];
+
+      const rawPending: PaymentHistory[] =
+        modRes.status === 'fulfilled'
+          ? (Array.isArray(modRes.value.data) ? modRes.value.data : (modRes.value.data?.results || []))
+          : [];
+
+      const filteredHistory = rawHistory
+        .filter((item) => item.client === clientId)
+        .map((item) => ({ ...item, _uid: `hist-${item.id}` }));
+
+      const filteredPending = rawPending
+        .filter((item) => item.client === clientId && item.status !== 'confirmed')
+        .map((item) => ({ ...item, _uid: `mod-${item.id}` }));
+
+      const combined = [...filteredPending, ...filteredHistory].sort(
+        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      );
+
+      setClientHistory(combined);
       setHistoryModalVisible(true);
     } catch (error) {
       console.error('Error fetching payment history:', error);
@@ -398,21 +449,11 @@ const ClientAccounts: React.FC = () => {
         const rem = getRemaining(record);
         return (
           <Space>
-            {rem > 0 ? (
+            {rem > 0 && (
               <Tooltip title="Qarzni to'lash">
                 <Button
                   type="primary"
                   danger
-                  shape="circle"
-                  size="small"
-                  icon={<DollarOutlined />}
-                  onClick={() => openPayModal(record)}
-                />
-              </Tooltip>
-            ) : (
-              <Tooltip title="To'lov qo'shish">
-                <Button
-                  type="primary"
                   shape="circle"
                   size="small"
                   icon={<DollarOutlined />}
@@ -465,7 +506,7 @@ const ClientAccounts: React.FC = () => {
       title: 'Reys #',
       key: 'rays',
       render: (_: unknown, record: PaymentHistory) => {
-        const raysVal = record.rays_history || record.rays;
+        const raysVal = record.rays_display_id ?? record.rays_history ?? record.rays;
         return raysVal ? <Tag color="orange">#{raysVal}</Tag> : '-';
       }
     },
@@ -517,10 +558,9 @@ const ClientAccounts: React.FC = () => {
     },
     {
       title: "To'lov usuli",
-      dataIndex: 'payment_name',
       key: 'payment_name',
-      render: (name: string) => (
-        <Tag color="blue">{name || '-'}</Tag>
+      render: (_: unknown, record: PaymentHistory) => (
+        <Tag color="blue">{record.payment_name || record.payment_way_name || '-'}</Tag>
       ),
     },
     {
@@ -613,9 +653,15 @@ const ClientAccounts: React.FC = () => {
               onChange={(val) => setStatusFilter(val)}
               style={{ width: '100%' }}
             >
-              <Option value="all">Barchasi ({debts.length})</Option>
-              <Option value="debt">Faqat qarzdorlar ({debts.filter(d => getRemaining(d) > 0).length})</Option>
-              <Option value="paid">To&apos;langanlar ({debts.filter(d => getRemaining(d) <= 0).length})</Option>
+              <Option value="debt">
+                Faqat qarzdorlar{statusFilter !== 'paid' ? ` (${debts.filter(d => getRemaining(d) > 0).length})` : ''}
+              </Option>
+              <Option value="all">
+                Barchasi{statusFilter === 'all' ? ` (${debts.length})` : ''}
+              </Option>
+              <Option value="paid">
+                To&apos;langanlar{statusFilter !== 'debt' ? ` (${debts.filter(d => getRemaining(d) <= 0).length})` : ''}
+              </Option>
             </Select>
           </Col>
         </Row>
@@ -631,7 +677,7 @@ const ClientAccounts: React.FC = () => {
             <Button
               icon={<ReloadOutlined />}
               loading={refreshing}
-              onClick={forceRefreshData}
+              onClick={() => forceRefreshData(statusFilter)}
               type="primary"
               style={{
                 background: '#6c5ce7',
@@ -739,7 +785,7 @@ const ClientAccounts: React.FC = () => {
           <Table
             dataSource={clientHistory}
             columns={historyColumns}
-            rowKey="id"
+            rowKey={(record) => record._uid || String(record.id)}
             loading={historyLoading}
             scroll={{ x: 'max-content' }}
             pagination={{ pageSize: 5 }}
@@ -806,32 +852,37 @@ const ClientAccounts: React.FC = () => {
                 is_debt: false,
               };
 
-              if (!Number.isNaN(tripNum) && tripNum > 0) {
+              if (selectedDebt?.rays_history_id) {
+                paymentData.rays_history = selectedDebt.rays_history_id;
+              } else if (selectedDebt?.rays_id) {
+                paymentData.rays = selectedDebt.rays_id;
+              } else if (!Number.isNaN(tripNum) && tripNum > 0) {
                 paymentData.rays = tripNum;
               }
 
               try {
                 await axiosInstance.post('/casa/', paymentData);
               } catch (firstErr: any) {
-                if (firstErr?.response?.data?.rays && paymentData.rays) {
+                if (
+                  (firstErr?.response?.data?.rays || firstErr?.response?.data?.rays_history) &&
+                  (paymentData.rays || paymentData.rays_history)
+                ) {
                   const fallbackData = { ...paymentData };
                   delete fallbackData.rays;
+                  delete fallbackData.rays_history;
                   await axiosInstance.post('/casa/', fallbackData);
                 } else {
                   throw firstErr;
                 }
               }
 
-              message.success("To'lov muvaffaqiyatli qo'shildi");
+              message.success("To'lov muvaffaqiyatli qo'shildi va tasdiqlash uchun kassaga yuborildi");
               setModalVisible(false);
               setSelectedClient(null);
               setSelectedDebt(null);
               form.resetFields();
               queryClient.invalidateQueries();
-
-              setTimeout(() => {
-                forceRefreshData();
-              }, 800);
+              await forceRefreshData(statusFilter);
             } catch (error: any) {
               console.error('Error creating payment:', error);
               let errorMessage = "To'lovni saqlashda muammo yuz berdi";

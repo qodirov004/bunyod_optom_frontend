@@ -77,7 +77,7 @@ const DriverPayments: React.FC = () => {
           ]}
           dataSource={record.clients || []}
           pagination={false}
-          rowKey={(clientRecord, index) => `${record.rays_id}-${index}`}
+          rowKey={(clientRecord) => `${record.rays_id}-${clientRecord.client}-${clientRecord.amount_in_usd}`}
           scroll={{ x: 'max-content' }}
         />
         

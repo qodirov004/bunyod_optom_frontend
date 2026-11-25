@@ -188,17 +188,40 @@ export const updateRayStatus = async (
   }
 }
 
-export const completeRace = async (id: number): Promise<HistoryResponseData> => {
+export type DeferredClientPayload =
+  | number
+  | {
+      client_id: number;
+      expected_amount?: number;
+      comment?: string;
+    };
+
+export interface CompleteRacePayload {
+  deferred_clients?: DeferredClientPayload[];
+}
+
+export const completeRace = async (
+  id: number,
+  payload?: CompleteRacePayload
+): Promise<HistoryResponseData | any> => {
   try {
     console.log(`🚀 Creating history record for ray ${id} using complete-race endpoint...`)
-    const historyResponse = await axiosInstance.post(`${API_URLS.rays}${id}/complete-race/`)
+    const historyResponse = await axiosInstance.post(
+      `${API_URLS.rays}${id}/${API_URLS.RAYS.COMPLETE_RACE}`,
+      payload || {}
+    )
     console.log(`✅ Ray ${id} completed and moved to history:`, historyResponse.data)
     return historyResponse.data
   } catch (error: any) {
     if (error.response?.status !== 401) {
       console.error(`❌ Error completing ray ${id}:`, error.response?.data || error.message);
     }
-    const errorDetail = error.response?.data?.detail || error.response?.data?.message || error.message || 'Reysni tarixga o\'tkazishda xatolik yuz berdi';
+    const errorDetail =
+      error.response?.data?.error ||
+      error.response?.data?.detail ||
+      error.response?.data?.message ||
+      error.message ||
+      'Reysni tarixga o\'tkazishda xatolik yuz berdi';
     throw new Error(errorDetail);
   }
 }

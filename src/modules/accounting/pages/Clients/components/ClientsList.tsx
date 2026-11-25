@@ -5,6 +5,7 @@ import {
   DeleteOutlined,
   UserOutlined,
   EyeOutlined,
+  ShopOutlined,
 } from '@ant-design/icons'
 import { Client } from '../../../types/client'
 
@@ -40,20 +41,31 @@ export const ClientsList: React.FC<ClientsListProps> = ({
         render: (_: any, __: any, index: number) => (currentPage - 1) * pageSize + index + 1,
       },
       {
-        title: 'Mijoz',
-        key: 'name',
-        render: (record: Client) => (
-          <Space>
-            <Avatar icon={<UserOutlined />} />
-            <span>{`${record.first_name || ''} ${record.last_name || ''}`}</span>
-          </Space>
-        ),
+        title: 'Kompaniya / Mijoz',
+        key: 'companyClient',
+        render: (record: Client) => {
+          const companyName = record.company?.trim();
+          const fullName = `${record.first_name || ''} ${record.last_name || ''}`.trim();
+          const primary = companyName || fullName || '-';
+          const sub = companyName && fullName && companyName.toLowerCase() !== fullName.toLowerCase() ? fullName : '';
+          return (
+            <div style={{ display: 'flex', alignItems: 'center' }}>
+              <Avatar 
+                icon={companyName ? <ShopOutlined /> : <UserOutlined />} 
+                style={{ marginRight: 8, backgroundColor: companyName ? '#1890ff' : undefined, flexShrink: 0 }} 
+              />
+              <div>
+                <div style={{ fontWeight: 600 }}>{primary}</div>
+                {sub && <div style={{ fontSize: '12px', color: '#8c8c8c' }}>{sub}</div>}
+              </div>
+            </div>
+          );
+        },
       },
       {
-        title: 'Kompaniya',
-        dataIndex: 'company',
-        key: 'company',
-        render: (company: string) => company || '-',
+        title: "Mas'ul shaxs",
+        key: 'responsiblePerson',
+        render: (record: Client) => `${record.first_name || ''} ${record.last_name || ''}`.trim() || '-',
       },
       {
         title: 'Telefon',

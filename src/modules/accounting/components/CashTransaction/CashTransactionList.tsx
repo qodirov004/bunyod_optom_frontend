@@ -30,6 +30,7 @@ import {
   HistoryOutlined,
   CalendarOutlined
 } from '@ant-design/icons';
+import { useQueryClient } from '@tanstack/react-query';
 import { cashApi } from '../../api/cash/cashApi';
 import { Cash, CashStatus, CashFilter, CashCreate, CashHistory, RaysClientsMap } from '../../types/cash.types';
 import CashTransactionModal from './CashTransactionModal';
@@ -60,6 +61,8 @@ const currencyMap: Record<string | number, string> = {
 const CashTransactionList: React.FC = () => {
   // Add render count to track component re-renders
   console.log('CashTransactionList rendering');
+  const queryClient = useQueryClient();
+  const [messageApi, messageContextHolder] = message.useMessage();
 
   const [transactions, setTransactions] = useState<Cash[]>([]);
   const [raysClientsMap, setRaysClientsMap] = useState<RaysClientsMap[]>([]);
@@ -85,6 +88,7 @@ const CashTransactionList: React.FC = () => {
   const [activeTab, setActiveTab] = useState('1');
   const [cashHistory, setCashHistory] = useState<CashHistory[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
 
   // Add state for history filters
   const [historyFilters, setHistoryFilters] = useState<{
@@ -147,17 +151,22 @@ const CashTransactionList: React.FC = () => {
         };
 
         const response = await cashApi.getCashList(apiFilters);
+        const responseList: Cash[] = Array.isArray(response) ? response : ((response as any)?.results || []);
 
         // Apply client-side filtering for search field
-        let filteredData = response;
+        let filteredData = responseList;
         if (filters.search) {
           const searchLower = filters.search.toLowerCase();
-          filteredData = response.filter(item =>
-            item.client_name?.toLowerCase().includes(searchLower) ||
-            item.driver_name?.toLowerCase().includes(searchLower) ||
-            item.rays.toString().includes(searchLower) ||
-            item.payment_way_name?.toLowerCase().includes(searchLower)
-          );
+          filteredData = responseList.filter(item => {
+            const raysDisp = (item.rays_display_id ?? item.rays ?? item.rays_history ?? '').toString().toLowerCase();
+            return (
+              item.client_name?.toLowerCase().includes(searchLower) ||
+              item.client_company?.toLowerCase().includes(searchLower) ||
+              item.driver_name?.toLowerCase().includes(searchLower) ||
+              raysDisp.includes(searchLower) ||
+              item.payment_way_name?.toLowerCase().includes(searchLower)
+            );
+          });
         }
 
         // Sort transactions by created_at in descending order (newest first)
@@ -261,11 +270,30 @@ const CashTransactionList: React.FC = () => {
     try {
       setLoading(true);
       await cashApi.confirmCashTransaction(id);
-      message.success('To\'lov muvaffaqiyatli tasdiqlandi');
+      messageApi.success("To'lov muvaffaqiyatli tasdiqlandi");
+      queryClient.invalidateQueries();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('kassa:refresh-debts'));
+      }
       fetchData();
-    } catch (error) {
-      console.error('Error confirming transaction:', error);
-      message.error('Tasdiqlashda xatolik yuz berdi');
+    } catch (error: any) {
+      const status = error?.response?.status;
+      const errData = error?.response?.data;
+      const detail =
+        errData?.detail ||
+        errData?.error ||
+        errData?.message ||
+        (typeof errData === 'string' && !errData.trim().startsWith('<') ? errData : null) ||
+        error?.message;
+      const statusLabel = status ? ` (${status})` : '';
+      const serverHint = status >= 500
+        ? "Serverda ichki xatolik (backend yangilanmagan bo'lishi mumkin)"
+        : detail;
+      messageApi.error(
+        serverHint
+          ? `Tasdiqlashda xatolik${statusLabel}: ${serverHint}`
+          : "Tasdiqlashda xatolik yuz berdi"
+      );
     } finally {
       setLoading(false);
     }
@@ -282,7 +310,15 @@ const CashTransactionList: React.FC = () => {
       title: 'Reys',
       dataIndex: 'rays',
       key: 'rays',
-      render: (rays: number) => `#${rays}`
+      render: (_: any, record: Cash) => {
+        const disp = record.rays_display_id ?? record.rays ?? record.rays_history;
+        if (!disp) return '-';
+        return (
+          <Tag color={record.rays ? 'blue' : 'orange'}>
+            #{disp}{!record.rays && record.rays_history ? ' (Tarix)' : ''}
+          </Tag>
+        );
+      }
     },
     // Removed Client column as requested
     {
@@ -514,8 +550,13 @@ const CashTransactionList: React.FC = () => {
     if (!cash) return undefined;
 
     return {
+      id: cash.id,
       client: cash.client,
-      rays: cash.rays,
+      client_name: cash.client_name,
+      client_company: cash.client_company,
+      rays: cash.rays ?? undefined,
+      rays_history: cash.rays_history ?? undefined,
+      rays_display_id: cash.rays_display_id ?? undefined,
       product: cash.product,
       driver: cash.driver,
       amount: cash.amount,
@@ -528,31 +569,24 @@ const CashTransactionList: React.FC = () => {
       total_expected_amount: cash.total_expected_amount,
       paid_amount: cash.paid_amount,
       date: dayjs(cash.created_at).format('YYYY-MM-DD'),
+      created_at: cash.created_at,
       move_type: 'cash' // Default value
     };
   };
 
   const handleTabChange = (key: string) => {
     setActiveTab(key);
-    if (key === '2') {
-      fetchCashHistory();
+    if (key === '2' && !historyLoaded && !historyLoading) {
+      debouncedFetchCashHistory();
     }
   };
 
   // Ensure history is loaded when tab is switched
   useEffect(() => {
-    console.log('Tab change useEffect with activeTab:', activeTab);
-
-    if (activeTab === '2') {
-      // Add loading state tracking
-      const isHistoryLoaded = historyFilters.filteredHistory.length > 0;
-
-      if (!isHistoryLoaded && !historyLoading) {
-        console.log('Loading cash history data...');
-        fetchCashHistory();
-      }
+    if (activeTab === '2' && !historyLoaded && !historyLoading) {
+      debouncedFetchCashHistory();
     }
-  }, [activeTab, historyFilters.filteredHistory.length, historyLoading]);
+  }, [activeTab, historyLoaded, historyLoading]);
 
   // Optimize the fetchCashHistory function
   const debouncedFetchCashHistory = React.useCallback(async () => {
@@ -561,11 +595,13 @@ const CashTransactionList: React.FC = () => {
       setHistoryLoading(true);
       const response = await cashApi.getCashHistory();
       console.log('History data loaded:', response);
-      console.log('First payment type example:', response[0]?.payment_name);
-      console.log('Payment types from state:', paymentTypes);
+
+      const rawList: CashHistory[] = Array.isArray(response)
+        ? response
+        : ((response as any)?.results || []);
 
       // Sort history data by created_at in descending order
-      const sortedHistory = response.sort((a, b) => {
+      const sortedHistory = [...rawList].sort((a, b) => {
         return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
       });
 
@@ -581,18 +617,13 @@ const CashTransactionList: React.FC = () => {
       message.error('To\'lovlar tarixini yuklashda xatolik yuz berdi');
     } finally {
       setHistoryLoading(false);
+      setHistoryLoaded(true);
     }
   }, []);
 
   // Replace fetchCashHistory function with a simpler version that calls the debounced function
   const fetchCashHistory = () => {
-    // Only fetch if we don't already have data and aren't currently loading
-    if (cashHistory.length === 0 && !historyLoading) {
-      console.log('fetchCashHistory called, using debounced version');
-      debouncedFetchCashHistory();
-    } else {
-      console.log('fetchCashHistory skipped, already have data or loading in progress');
-    }
+    debouncedFetchCashHistory();
   };
 
   // Columns for the Cash History table
@@ -607,7 +638,7 @@ const CashTransactionList: React.FC = () => {
       title: 'Reys tarixi',
       key: 'rays',
       render: (_: any, record: CashHistory) => {
-        const raysVal = record.rays_history || record.rays;
+        const raysVal = record.rays_display_id ?? record.rays_history ?? record.rays;
         return raysVal ? `#${raysVal}` : '-';
       }
     },
@@ -626,9 +657,16 @@ const CashTransactionList: React.FC = () => {
       title: 'Mijoz kompaniyasi',
       dataIndex: 'client_company',
       key: 'client_company',
-      render: (company: string) => (
-        <span style={{ fontWeight: 600, color: '#1890ff' }}>{company || '-'}</span>
-      )
+      render: (company: string, record: any) => {
+        const primary = company || record.client_name || '-';
+        const sub = company && record.client_name && company !== record.client_name ? record.client_name : '';
+        return (
+          <div>
+            <div style={{ fontWeight: 600, color: '#1890ff' }}>{primary}</div>
+            {sub && <div style={{ fontSize: '12px', color: '#8c8c8c' }}>{sub}</div>}
+          </div>
+        );
+      }
     },
 
     {
@@ -689,15 +727,20 @@ const CashTransactionList: React.FC = () => {
 
   // Add missing history filter handlers
   const handleHistorySearch = (value: string) => {
+    const q = value.toLowerCase();
     setHistoryFilters(prev => ({
       ...prev,
       search: value,
-      filteredHistory: cashHistory.filter(item =>
-        item.client_name?.toLowerCase().includes(value.toLowerCase()) ||
-        item.driver_name?.toLowerCase().includes(value.toLowerCase()) ||
-        item.rays_history?.toString().includes(value) ||
-        item.payment_name?.toLowerCase().includes(value.toLowerCase())
-      )
+      filteredHistory: cashHistory.filter(item => {
+        const raysVal = (item.rays_display_id ?? item.rays_history ?? item.rays ?? '').toString().toLowerCase();
+        return (
+          item.client_name?.toLowerCase().includes(q) ||
+          item.client_company?.toLowerCase().includes(q) ||
+          item.driver_name?.toLowerCase().includes(q) ||
+          raysVal.includes(q) ||
+          item.payment_name?.toLowerCase().includes(q)
+        );
+      })
     }));
   };
 
@@ -860,7 +903,7 @@ const CashTransactionList: React.FC = () => {
               <Button
                 type="primary"
                 icon={<ReloadOutlined />}
-                onClick={fetchCashHistory}
+                onClick={debouncedFetchCashHistory}
               >
                 Yangilash
               </Button>
@@ -925,29 +968,22 @@ const CashTransactionList: React.FC = () => {
             )}
           </Space>
 
-          {historyFilters.filteredHistory.length > 0 ? (
-            <Table
-              columns={historyColumns}
-              dataSource={historyFilters.filteredHistory}
-              loading={historyLoading}
-              rowKey={record => record.id.toString()}
-              pagination={{
-                total: historyFilters.filteredHistory.length,
-                pageSize: 10,
-                showSizeChanger: true,
-                showTotal: (total) => `Jami: ${total}`
-              }}
-              scroll={{ x: 'max-content' }}
-            />
-          ) : (
-            <div style={{ textAlign: 'center', padding: '40px 0' }}>
-              {historyLoading ? (
-                <p>Ma&apos;lumotlar yuklanmoqda...</p>
-              ) : (
-                <p>Ma&apos;lumotlar topilmadi</p>
-              )}
-            </div>
-          )}
+          <Table
+            columns={historyColumns}
+            dataSource={historyFilters.filteredHistory}
+            loading={historyLoading}
+            rowKey="id"
+            pagination={{
+              total: historyFilters.filteredHistory.length,
+              pageSize: 10,
+              showSizeChanger: true,
+              showTotal: (total) => `Jami: ${total}`
+            }}
+            scroll={{ x: 'max-content' }}
+            locale={{
+              emptyText: historyLoading ? 'Ma\'lumotlar yuklanmoqda...' : 'Ma\'lumotlar topilmadi'
+            }}
+          />
         </Card>
       )
     }
@@ -955,6 +991,7 @@ const CashTransactionList: React.FC = () => {
 
   return (
     <div className="cash-transaction-container">
+      {messageContextHolder}
       <Tabs
         activeKey={activeTab}
         onChange={handleTabChange}

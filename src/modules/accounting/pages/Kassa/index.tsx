@@ -77,7 +77,7 @@ const KassaPage: React.FC = () => {
       key: 'clients',
       label: 'Qarzdorlar',
       icon: <UserOutlined />,
-      children: <ClientAccounts />
+      children: <ClientAccounts isActive={activeTab === 'clients'} />
     },
     {
       key: 'rays',

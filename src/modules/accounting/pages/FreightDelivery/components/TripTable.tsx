@@ -1,31 +1,45 @@
-import { Table, Space, Tag, Button, Popconfirm, Typography, Card, Badge, Empty, Modal, Alert } from 'antd'
+import { Table, Space, Tag, Button, Typography, Card, Badge, Empty, Modal, Alert, Checkbox, Input, Spin, Divider, message } from 'antd'
 import type { Breakpoint } from 'antd'
 import { CheckCircleOutlined, EnvironmentOutlined, DollarOutlined, UserOutlined, CarFilled, WarningOutlined, CheckOutlined, WalletOutlined, PhoneOutlined, CarOutlined, ShopOutlined, ReloadOutlined, UnorderedListOutlined } from '@ant-design/icons'
 import React, { useState } from 'react'
 import { RaysResponseType } from '@/modules/accounting/types/freight'
-import { useUpdateTripStatus } from '@/modules/accounting/hooks/useTrips'
 import { formatCurrency } from '@/utils/formatCurrency'
-import axiosInstance from '@/api/axiosInstance'
 import { API_URLS } from '@/api/apiConfig'
+import { completeRace, CompleteRacePayload } from '@/modules/accounting/api/freight/freightapi'
+import { cashApi } from '@/modules/accounting/api/cash/cashApi'
+import { Cash, RaysClientsMap } from '@/modules/accounting/types/cash.types'
+import axiosInstance from '@/api/axiosInstance'
 import dayjs from 'dayjs'
 import { useQueryClient } from '@tanstack/react-query'
 
 const { Text, Paragraph, Title } = Typography;
 
+interface CompleteClientState {
+  clientId: number;
+  displayName: string;
+  directorName?: string;
+  expectedUzs: number;
+  confirmedPaidUzs: number;
+  pendingPaidUzs: number;
+  remainingUzs: number;
+  hasConfirmedDebt: boolean;
+  pendingTxs: Cash[];
+  deferToDebt: boolean;
+  comment: string;
+}
 
-const completeRaceWithAllClients = async (tripId: number) => {
+const completeRaceWithAllClients = async (tripId: number, payload?: CompleteRacePayload) => {
   try {
-    // Exact endpoint matching the backend URL pattern discovered in 404 logs: ^rays/{id}/complete-race/$
-    await axiosInstance.post(`${API_URLS.rays}${tripId}/${API_URLS.RAYS.COMPLETE_RACE}`);
-    return true;
+    return await completeRace(tripId, payload);
   } catch (error: any) {
     console.error('Reysni yakunlashda xatolik:', error);
     throw error;
   }
 };
 const extractErrorMessage = (error: any): string => {
-  const errorData = error.response?.data;
+  const errorData = error?.response?.data;
   if (!errorData) {
+    if (error?.message) return String(error.message);
     return 'Aloqa xatoligi: Backend bilan bog\'lanishda xatolik yuz berdi';
   }
 
@@ -79,13 +93,24 @@ const TripTable = ({
   onDriverPayment?: (tripId: number) => void
   onReturnAdvance?: (tripId: number) => void
 }) => {
-  const { mutate: updateStatus } = useUpdateTripStatus()
   const queryClient = useQueryClient()
   const [completingTripId, setCompletingTripId] = useState<number | null>(null)
   const [errorModalVisible, setErrorModalVisible] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
   const [successModalVisible, setSuccessModalVisible] = useState(false)
   const [completedTripId, setCompletedTripId] = useState<number | null>(null)
+  const [completedSnapshot, setCompletedSnapshot] = useState<{
+    trip: RaysResponseType;
+    deferredCount: number;
+    deferredTotalUzs: number;
+  } | null>(null)
+
+  // Complete-race settlement modal state
+  const [completeModalVisible, setCompleteModalVisible] = useState(false)
+  const [completeModalLoading, setCompleteModalLoading] = useState(false)
+  const [selectedCompleteTrip, setSelectedCompleteTrip] = useState<RaysResponseType | null>(null)
+  const [clientStates, setClientStates] = useState<CompleteClientState[]>([])
+  const [confirmingTxId, setConfirmingTxId] = useState<number | null>(null)
 
   // Reyslar ro'yxatini saralash va cheklash
   const displayTrips = limit
@@ -105,17 +130,175 @@ const TripTable = ({
   const getTripCompletionStatus = (trip: RaysResponseType): boolean => {
     return Boolean(trip.is_completed);
   }
-  const handleCompleteRace = async (id: number) => {
-    setCompletingTripId(id);
+  const loadCompleteModalData = async (
+    trip: RaysResponseType,
+    previousStates?: CompleteClientState[]
+  ) => {
+    setCompleteModalLoading(true);
     try {
-      await completeRaceWithAllClients(id);
-      setCompletedTripId(id);
+      const [mapRes, cashRes] = await Promise.allSettled([
+        cashApi.getRaysClientsMap(),
+        axiosInstance.get(`/casa/?rays=${trip.id}`)
+      ]);
+
+      const raysMaps: RaysClientsMap[] =
+        mapRes.status === 'fulfilled'
+          ? (Array.isArray(mapRes.value) ? mapRes.value : ((mapRes.value as any)?.results || []))
+          : [];
+      const raysMapEntry = raysMaps.find((m) => m.rays_id === trip.id);
+
+      const rawCashList: Cash[] =
+        cashRes.status === 'fulfilled'
+          ? (Array.isArray(cashRes.value.data) ? cashRes.value.data : (cashRes.value.data?.results || []))
+          : [];
+      const tripCashList = rawCashList.filter(
+        (tx) => tx.rays === trip.id || tx.rays_id === trip.id
+      );
+
+      const tripClients = Array.isArray(trip.client) ? trip.client : [];
+      const mapClients = raysMapEntry?.clients || [];
+
+      const uniqueClientIds = Array.from(
+        new Set([
+          ...tripClients.map((c: any) => c.id),
+          ...mapClients.map((c) => c.id),
+        ].filter(Boolean))
+      );
+
+      const states: CompleteClientState[] = uniqueClientIds.map((clientId) => {
+        const tripClient: any = tripClients.find((c: any) => c.id === clientId);
+        const mapClient = mapClients.find((c) => c.id === clientId);
+        const prev = previousStates?.find((p) => p.clientId === clientId);
+
+        const companyRaw = (mapClient?.company && mapClient.company !== '-' ? mapClient.company : '') || tripClient?.company || '';
+        const personRaw = mapClient?.first_name || tripClient?.name || '';
+        const displayName = companyRaw.trim() || personRaw.trim() || `Mijoz #${clientId}`;
+        const directorName =
+          companyRaw.trim() && personRaw.trim() && companyRaw.trim().toLowerCase() !== personRaw.trim().toLowerCase()
+            ? personRaw.trim()
+            : undefined;
+
+        const productsFallbackSum = Array.isArray(tripClient?.products)
+          ? tripClient.products.reduce((sum: number, p: any) => sum + Number(p.price_in_usd ?? p.price ?? 0), 0)
+          : 0;
+
+        const expectedUzs = Math.round(
+          Number(
+            mapClient?.total_expected_amount_uzs ??
+            mapClient?.total_expected_amount_usd ??
+            productsFallbackSum
+          )
+        );
+
+        const clientCashTxs = tripCashList.filter((tx) => tx.client === clientId);
+        const pendingTxs = clientCashTxs.filter(
+          (tx) => tx.status === 'pending' && Number(tx.amount || 0) > 0
+        );
+        const pendingFromTxs = pendingTxs.reduce((s, tx) => s + Number(tx.amount || 0), 0);
+        const confirmedFromTxs = clientCashTxs
+          .filter((tx) => tx.status === 'confirmed')
+          .reduce((s, tx) => s + Number(tx.amount || 0), 0);
+
+        const confirmedPaidUzs = Math.round(
+          Number(mapClient?.casa_paid_uzs ?? mapClient?.casa_paid ?? confirmedFromTxs)
+        );
+        const pendingPaidUzs = Math.round(
+          Number(mapClient?.pending_paid_uzs ?? pendingFromTxs)
+        );
+        const remainingUzs = Math.max(
+          0,
+          Math.round(
+            Number(
+              mapClient?.total_remaining_uzs ??
+              mapClient?.total_remaining_usd ??
+              Math.max(0, expectedUzs - confirmedPaidUzs)
+            )
+          )
+        );
+        const hasConfirmedDebt =
+          Boolean(mapClient?.has_confirmed_debt) ||
+          clientCashTxs.some((tx) => tx.is_debt && (tx.status === 'confirmed' || Number(tx.amount || 0) === 0));
+
+        const defaultDefer =
+          remainingUzs > 0 && !hasConfirmedDebt && pendingPaidUzs < remainingUzs;
+
+        return {
+          clientId,
+          displayName,
+          directorName,
+          expectedUzs,
+          confirmedPaidUzs,
+          pendingPaidUzs,
+          remainingUzs,
+          hasConfirmedDebt,
+          pendingTxs,
+          deferToDebt: prev ? prev.deferToDebt : defaultDefer,
+          comment: prev ? prev.comment : '',
+        };
+      });
+
+      setClientStates(states);
+    } catch (error) {
+      console.error('Error loading completion modal data:', error);
+      message.error("Mijozlar to'lov holatini yuklashda xatolik yuz berdi");
+    } finally {
+      setCompleteModalLoading(false);
+    }
+  };
+
+  const openCompleteModal = (trip: RaysResponseType) => {
+    setSelectedCompleteTrip(trip);
+    setClientStates([]);
+    setCompleteModalVisible(true);
+    loadCompleteModalData(trip);
+  };
+
+  const handleConfirmPendingInModal = async (txId: number) => {
+    if (!selectedCompleteTrip) return;
+    setConfirmingTxId(txId);
+    try {
+      await cashApi.confirmCashTransaction(txId);
+      message.success("To'lov kassada tasdiqlandi");
+      await loadCompleteModalData(selectedCompleteTrip, clientStates);
+      queryClient.invalidateQueries();
+    } catch (error: any) {
+      console.error('Error confirming pending tx:', error);
+      message.error(extractErrorMessage(error));
+    } finally {
+      setConfirmingTxId(null);
+    }
+  };
+
+  const handleCompleteRace = async () => {
+    if (!selectedCompleteTrip) return;
+    const trip = selectedCompleteTrip;
+    const deferredClients = clientStates
+      .filter((c) => c.remainingUzs > 0 && !c.hasConfirmedDebt && c.deferToDebt)
+      .map((c) => ({
+        client_id: c.clientId,
+        ...(c.expectedUzs > 0 ? { expected_amount: c.expectedUzs } : {}),
+        ...(c.comment.trim() ? { comment: c.comment.trim() } : {}),
+      }));
+
+    const deferredTotalUzs = clientStates
+      .filter((c) => c.remainingUzs > 0 && !c.hasConfirmedDebt && c.deferToDebt)
+      .reduce((sum, c) => sum + c.remainingUzs, 0);
+
+    setCompletingTripId(trip.id);
+    try {
+      await completeRaceWithAllClients(trip.id, { deferred_clients: deferredClients });
+      setCompletedTripId(trip.id);
+      setCompletedSnapshot({
+        trip,
+        deferredCount: deferredClients.length,
+        deferredTotalUzs,
+      });
+      setCompleteModalVisible(false);
+      setSelectedCompleteTrip(null);
       queryClient.invalidateQueries();
       setSuccessModalVisible(true);
     } catch (error: any) {
       console.error('Reysni yakunlashda xatolik:', error);
-
-      // Extract and display the error message
       const userFriendlyError = extractErrorMessage(error);
       setErrorMessage(userFriendlyError);
       setErrorModalVisible(true);
@@ -127,13 +310,13 @@ const TripTable = ({
   // Close error modal
   const handleCloseErrorModal = () => {
     setErrorModalVisible(false);
-    // Reload data to make sure we have latest payment statuses
-    window.location.reload();
+    queryClient.invalidateQueries();
   };
 
   // Close success modal
   const handleCloseSuccessModal = () => {
     setSuccessModalVisible(false);
+    setCompletedSnapshot(null);
     queryClient.invalidateQueries();
   };
 
@@ -318,23 +501,19 @@ const TripTable = ({
           {/* Yangi reysni yakunlash tugmasi */}
           {!record.is_completed && (
             <>
-              <Popconfirm
-                title="Reysni yakunlash!!"
-                description="Rostdan ham bu reysni barcha mijozlari bilan yakunlamoqchimisiz?"
-                onConfirm={() => handleCompleteRace(record.id)}
-                okText="Ha"
-                cancelText="Yo'q"
+              <Button
+                type="primary"
+                size="small"
+                danger
+                loading={completingTripId === record.id}
+                icon={<CheckCircleOutlined />}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openCompleteModal(record);
+                }}
               >
-                <Button
-                  type="primary"
-                  size="small"
-                  danger
-                  loading={completingTripId === record.id}
-                  icon={<CheckCircleOutlined />}
-                >
-                  Yakunlash!!
-                </Button>
-              </Popconfirm>
+                Yakunlash
+              </Button>
               {onDriverPayment && (
                 <Button
                   type="default"
@@ -508,28 +687,19 @@ const TripTable = ({
                     </Button>
 
                     {!isCompleted && (
-                      <Popconfirm
-                        title="Reysni yakunlash"
-                        description="Rostdan ham reysni yakunlamoqchimisiz?"
-                        onConfirm={(e) => {
-                          e?.stopPropagation();
-                          handleCompleteRace(trip.id);
+                      <Button
+                        type="primary"
+                        danger
+                        icon={<CheckCircleOutlined />}
+                        loading={completingTripId === trip.id}
+                        style={{ borderRadius: '6px' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openCompleteModal(trip);
                         }}
-                        onCancel={(e) => e?.stopPropagation()}
-                        okText="Ha"
-                        cancelText="Yo'q"
                       >
-                        <Button
-                          type="primary"
-                          danger
-                          icon={<CheckCircleOutlined />}
-                          loading={completingTripId === trip.id}
-                          style={{ borderRadius: '6px' }}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          Yakunlash
-                        </Button>
-                      </Popconfirm>
+                        Yakunlash
+                      </Button>
                     )}
 
                     {!isCompleted && onDriverPayment && (
@@ -621,9 +791,13 @@ const TripTable = ({
   };
 
   // Find the completed trip details for the success modal
-  const completedTrip = completedTripId
+  const completedTrip = completedSnapshot?.trip || (completedTripId
     ? displayTrips.find(trip => trip.id === completedTripId) || trips.find(trip => trip.id === completedTripId)
-    : null;
+    : null);
+
+  const unresolvedCount = clientStates.filter(
+    (c) => c.remainingUzs > 0 && !c.hasConfirmedDebt && !c.deferToDebt
+  ).length;
 
 
   return (
@@ -641,6 +815,268 @@ const TripTable = ({
         <TripCardView />
       )}
 
+      {/* Complete Race Settlement Modal */}
+      <Modal
+        title={
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <CheckCircleOutlined style={{ color: '#1890ff' }} />
+            <span>
+              Reys #{selectedCompleteTrip?.id} ni yakunlash va hisob-kitob
+            </span>
+          </div>
+        }
+        open={completeModalVisible}
+        onCancel={() => {
+          if (completingTripId !== null) return;
+          setCompleteModalVisible(false);
+          setSelectedCompleteTrip(null);
+        }}
+        width={680}
+        destroyOnHidden
+        footer={[
+          <Button
+            key="cancel"
+            disabled={completingTripId !== null}
+            onClick={() => {
+              setCompleteModalVisible(false);
+              setSelectedCompleteTrip(null);
+            }}
+          >
+            Bekor qilish
+          </Button>,
+          <Button
+            key="submit"
+            type="primary"
+            danger
+            icon={<CheckCircleOutlined />}
+            loading={completingTripId !== null}
+            disabled={completeModalLoading || unresolvedCount > 0}
+            onClick={handleCompleteRace}
+          >
+            Reysni yakunlash
+          </Button>
+        ]}
+      >
+        {selectedCompleteTrip && (
+          <div>
+            <div style={{
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: 8,
+              padding: '12px 16px',
+              marginBottom: 14
+            }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', justifyContent: 'space-between' }}>
+                <div>
+                  <Text type="secondary" style={{ fontSize: 12 }}>Yo&apos;nalish</Text>
+                  <div style={{ fontWeight: 600 }}>{selectedCompleteTrip.from1} → {selectedCompleteTrip.to_go}</div>
+                </div>
+                <div>
+                  <Text type="secondary" style={{ fontSize: 12 }}>Haydovchi</Text>
+                  <div style={{ fontWeight: 600 }}>{selectedCompleteTrip.driver?.fullname || '-'}</div>
+                </div>
+                <div>
+                  <Text type="secondary" style={{ fontSize: 12 }}>Transport</Text>
+                  <div style={{ fontWeight: 600 }}>
+                    {selectedCompleteTrip.car?.name || '-'}{' '}
+                    {selectedCompleteTrip.fourgon ? `/ ${selectedCompleteTrip.fourgon.name}` : ''}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message="Reys yakunlangandan so'ng u 'Reyslar tarixi' bo'limiga o'tadi va haydovchi, mashina hamda furgon darhol faol (bo'sh) holatga qaytadi."
+            />
+
+            {completeModalLoading ? (
+              <div style={{ textAlign: 'center', padding: '32px 0' }}>
+                <Spin tip="Mijozlar to'lov holati yuklanmoqda..." />
+              </div>
+            ) : clientStates.length === 0 ? (
+              <Alert
+                type="success"
+                showIcon
+                message="Ushbu reysda mijozlar biriktirilmagan (pustoy)"
+                description="Reysni yakunlash tugmasini bossangiz, reys tarixga o'tadi va transport vositalari bo'shatiladi."
+              />
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxHeight: '420px', overflowY: 'auto', paddingRight: 4 }}>
+                {clientStates.map((c) => {
+                  const isSettled = c.remainingUzs <= 0;
+                  const isUnresolved = c.remainingUzs > 0 && !c.hasConfirmedDebt && !c.deferToDebt;
+
+                  return (
+                    <Card
+                      key={c.clientId}
+                      size="small"
+                      style={{
+                        borderColor: isUnresolved
+                          ? '#ffa39e'
+                          : isSettled
+                          ? '#b7eb8f'
+                          : '#ffd591',
+                        background: isUnresolved ? '#fff2f0' : '#fff'
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8, marginBottom: 8 }}>
+                        <div>
+                          <Text strong style={{ fontSize: 15, color: '#1677ff' }}>
+                            <ShopOutlined /> {c.displayName}
+                          </Text>
+                          {c.directorName && (
+                            <div style={{ fontSize: 12, color: '#8c8c8c' }}>
+                              <UserOutlined /> {c.directorName}
+                            </div>
+                          )}
+                        </div>
+                        <div>
+                          {isSettled ? (
+                            <Tag color="green">To&apos;liq to&apos;langan</Tag>
+                          ) : c.hasConfirmedDebt ? (
+                            <Tag color="orange">Qarzga rasmiylashtirilgan</Tag>
+                          ) : c.deferToDebt ? (
+                            <Tag color="volcano">Qarzga o&apos;tkaziladi (Keyinroq beradi)</Tag>
+                          ) : c.pendingPaidUzs > 0 ? (
+                            <Tag color="gold">Kassada tasdiqlanmagan to&apos;lov mavjud</Tag>
+                          ) : (
+                            <Tag color="red">To&apos;lanmagan</Tag>
+                          )}
+                        </div>
+                      </div>
+
+                      <div style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(3, 1fr)',
+                        gap: 8,
+                        background: '#fafafa',
+                        padding: '8px 10px',
+                        borderRadius: 6,
+                        marginBottom: (c.pendingTxs.length > 0 || (c.remainingUzs > 0 && !c.hasConfirmedDebt)) ? 10 : 0
+                      }}>
+                        <div>
+                          <div style={{ fontSize: 11, color: '#8c8c8c' }}>Umumiy summa</div>
+                          <div style={{ fontWeight: 600 }}>{formatCurrency(c.expectedUzs, 'UZS')}</div>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 11, color: '#8c8c8c' }}>Tasdiqlangan to&apos;lov</div>
+                          <div style={{ fontWeight: 600, color: '#52c41a' }}>{formatCurrency(c.confirmedPaidUzs, 'UZS')}</div>
+                        </div>
+                        <div>
+                          <div style={{ fontSize: 11, color: '#8c8c8c' }}>Qolgan summa</div>
+                          <div style={{ fontWeight: 700, color: c.remainingUzs > 0 ? '#cf1322' : '#52c41a' }}>
+                            {formatCurrency(c.remainingUzs, 'UZS')}
+                          </div>
+                        </div>
+                      </div>
+
+                      {c.pendingTxs.length > 0 && (
+                        <div style={{
+                          background: '#fffbe6',
+                          border: '1px solid #ffe58f',
+                          borderRadius: 6,
+                          padding: '8px 10px',
+                          marginBottom: c.remainingUzs > 0 && !c.hasConfirmedDebt ? 10 : 0
+                        }}>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: '#ad6800', marginBottom: 6 }}>
+                            Kassada tasdiqlash kutilayotgan to&apos;lovlar:
+                          </div>
+                          {c.pendingTxs.map((tx) => (
+                            <div
+                              key={tx.id}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                padding: '4px 0',
+                                gap: 8
+                              }}
+                            >
+                              <span style={{ fontSize: 13 }}>
+                                <Tag color="blue">{tx.payment_way_name || 'To\'lov'}</Tag>
+                                <strong>{formatCurrency(tx.amount, 'UZS')}</strong>
+                                {tx.is_via_driver && (
+                                  <Tag color="cyan" style={{ marginLeft: 6 }}>Haydovchi orqali</Tag>
+                                )}
+                              </span>
+                              <Button
+                                size="small"
+                                type="primary"
+                                loading={confirmingTxId === tx.id}
+                                onClick={() => handleConfirmPendingInModal(tx.id)}
+                              >
+                                Tasdiqlash
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {c.remainingUzs > 0 && !c.hasConfirmedDebt && (
+                        <div style={{ borderTop: '1px dashed #e8e8e8', paddingTop: 8 }}>
+                          <Checkbox
+                            checked={c.deferToDebt}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setClientStates((prev) =>
+                                prev.map((row) =>
+                                  row.clientId === c.clientId ? { ...row, deferToDebt: checked } : row
+                                )
+                              );
+                            }}
+                          >
+                            <Text strong>Pulini keyinroq beradi (Qarzga o&apos;tkazish)</Text>
+                          </Checkbox>
+
+                          {c.deferToDebt && (
+                            <div style={{ marginTop: 8 }}>
+                              <Input
+                                size="small"
+                                placeholder="Izoh (ixtiyoriy, masalan: Mijoz keyinroq to'lashga kelishdi)"
+                                value={c.comment}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setClientStates((prev) =>
+                                    prev.map((row) =>
+                                      row.clientId === c.clientId ? { ...row, comment: val } : row
+                                    )
+                                  );
+                                }}
+                              />
+                            </div>
+                          )}
+
+                          {isUnresolved && (
+                            <div style={{ color: '#cf1322', fontSize: 12, marginTop: 6 }}>
+                              Yakunlash uchun yuqoridagi kutilayotgan to&apos;lovni tasdiqlang yoki &quot;Pulini keyinroq beradi&quot; bandini belgilang.
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+
+            {unresolvedCount > 0 && !completeModalLoading && (
+              <>
+                <Divider style={{ margin: '12px 0' }} />
+                <Alert
+                  type="warning"
+                  showIcon
+                  message={`${unresolvedCount} ta mijoz bo'yicha hisob-kitob tugallanmagan`}
+                  description="To'lanmagan mijozlar uchun 'Pulini keyinroq beradi (Qarzga o'tkazish)' katakchasini belgilang yoki kutilayotgan to'lovni tasdiqlang."
+                />
+              </>
+            )}
+          </div>
+        )}
+      </Modal>
+
       {/* Error Modal */}
       <Modal
         title={null}
@@ -648,7 +1084,7 @@ const TripTable = ({
         onCancel={handleCloseErrorModal}
         footer={null}
         centered
-        width={450}
+        width={460}
         styles={{
           body: { padding: 0, borderRadius: '12px', overflow: 'hidden' }
         }}
@@ -673,22 +1109,29 @@ const TripTable = ({
           </div>
 
           <Title level={4} style={{ margin: '0 0 8px', color: '#262626' }}>
-            Reysni yakunlab bo'lmadi
+            Reysni yakunlab bo&apos;lmadi
           </Title>
-          <Text type="secondary">Tizimda to'lov bilan bog'liq to'siq aniqlandi</Text>
+          <Text type="secondary">Tizimda to&apos;lov bilan bog&apos;liq to&apos;siq aniqlandi</Text>
         </div>
 
         <div style={{ padding: '24px' }}>
-
+          {errorMessage && (
+            <Alert
+              type="error"
+              showIcon
+              message={errorMessage}
+              style={{ marginBottom: 16 }}
+            />
+          )}
 
           <div style={{ marginBottom: '24px' }}>
             <Text strong style={{ display: 'block', marginBottom: '8px', color: '#52c41a' }}>
               <CheckCircleOutlined /> Keyingi qadamlar:
             </Text>
             <ul style={{ paddingLeft: '20px', margin: 0, color: '#595959' }}>
-              <li>Mijoz to'lovini tekshiring</li>
-              <li>Agar to'lov bo'lmasa, qarz sifatida rasmiylashtiring</li>
-              <li>Barcha mijozlar yopilgandan so'ng qayta urinib ko'ring</li>
+              <li>Mijoz to&apos;lovini tekshiring yoki tasdiqlang</li>
+              <li>Agar mijoz keyinroq to&apos;lasa, &quot;Pulini keyinroq beradi&quot; katakchasini belgilang</li>
+              <li>Barcha mijozlar yopilgandan so&apos;ng qayta urinib ko&apos;ring</li>
             </ul>
           </div>
 
@@ -730,10 +1173,20 @@ const TripTable = ({
         <div style={{ padding: '16px 0' }}>
           <Alert
             message="Reys muvaffaqiyatli yakunlandi"
-            description={`Reys #${completedTripId} barcha mijozlar bilan muvaffaqiyatli yakunlandi`}
+            description={`Reys #${completedTripId} tarixga o'tkazildi. Haydovchi, mashina va furgon faol (bo'sh) holatga qaytarildi.`}
             type="success"
             showIcon
           />
+
+          {completedSnapshot && completedSnapshot.deferredCount > 0 && (
+            <Alert
+              style={{ marginTop: 12 }}
+              type="warning"
+              showIcon
+              message={`${completedSnapshot.deferredCount} ta mijoz qarzdorlar ro'yxatiga o'tkazildi`}
+              description={`Qarzga o'tkazilgan jami summa: ${formatCurrency(completedSnapshot.deferredTotalUzs, 'UZS')}`}
+            />
+          )}
 
           {completedTrip && (
             <div style={{ marginTop: 16 }}>
@@ -744,7 +1197,10 @@ const TripTable = ({
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
                   <Text strong>Haydovchi:</Text>
-                  <Text>{completedTrip.driver?.fullname || 'Kiritilmagan'}</Text>
+                  <Text>
+                    {completedTrip.driver?.fullname || 'Kiritilmagan'}{' '}
+                    <Tag color="green" style={{ marginLeft: 4 }}>Bo&apos;sh (Faol)</Tag>
+                  </Text>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
                   <Text strong>Jami:</Text>

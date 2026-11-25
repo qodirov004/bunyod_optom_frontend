@@ -10,7 +10,8 @@ import {
   CarOutlined,
   ArrowLeftOutlined,
   BankOutlined,
-  DollarOutlined
+  DollarOutlined,
+  ShopOutlined,
 } from '@ant-design/icons';
 import axiosInstance from '../../../../../api/axiosInstance';
 
@@ -46,14 +47,23 @@ const ClientHistoryPage = () => {
         }
         
         // Mijoz haqidagi ma'lumotlarni alohida API'lardan yig'amiz
-        const [clientRes, raysRes] = await Promise.all([
+        const [clientRes, raysRes, historyRes] = await Promise.all([
           axiosInstance.get(`/clients/${clientId}/`),
-          axiosInstance.get(`/rays/?client=${clientId}`)
+          axiosInstance.get(`/rays/?client=${clientId}`).catch(() => ({ data: [] })),
+          axiosInstance.get(`/rayshistory/?client=${clientId}`).catch(() => ({ data: [] }))
         ]);
 
         const clientData = clientRes.data;
-        // rays endpoint API qanaqa data qaytarishini hisobga olamiz (pagination yoki doimiy massiv)
-        const trips = Array.isArray(raysRes.data) ? raysRes.data : (raysRes.data?.results || []);
+        const activeTrips = Array.isArray(raysRes.data) ? raysRes.data : (raysRes.data?.results || []);
+        const historyTrips = Array.isArray(historyRes.data) ? historyRes.data : (historyRes.data?.results || []);
+
+        // Combine and deduplicate trips
+        const allTrips = [...activeTrips, ...historyTrips];
+        const tripsMap = new Map();
+        allTrips.forEach(trip => {
+          if (trip.id) tripsMap.set(trip.id, trip);
+        });
+        const trips = Array.from(tripsMap.values());
 
         // Pul hisob-kitobi stats
         let totalUSD = 0;
@@ -140,6 +150,10 @@ const ClientHistoryPage = () => {
   }
   
   const { client, rays_history, rays_count, total_paid } = data;
+  const companyName = client.company?.trim();
+  const fullName = `${client.first_name || ''} ${client.last_name || ''}`.trim();
+  const primaryName = companyName || fullName || 'Mijoz';
+  const directorName = companyName && fullName && companyName.toLowerCase() !== fullName.toLowerCase() ? fullName : '';
   
   return (
     <div style={{ padding: '24px', maxWidth: '1200px', margin: '0 auto' }}>
@@ -155,10 +169,10 @@ const ClientHistoryPage = () => {
       }}>
         <div>
           <Title level={3} style={{ margin: 0, color: 'white' }}>
-            Mijoz tarixi
+            {primaryName}
           </Title>
-          <Text style={{ color: 'rgba(255, 255, 255, 0.85)' }}>
-            {client.first_name} {client.last_name} - {client.company || 'Yakka tartibdagi mijoz'}
+          <Text style={{ color: 'rgba(255, 255, 255, 0.9)' }}>
+            {directorName ? `${directorName} (Direktor / Mas'ul shaxs)` : "Mijoz tarixi"}
           </Text>
         </div>
         <Button 
@@ -221,13 +235,32 @@ const ClientHistoryPage = () => {
                   borderRadius: '8px',
                   marginBottom: '12px'
                 }}>
-                  <PhoneOutlined style={{ fontSize: '18px', color: '#1890ff', marginRight: '12px' }} />
+                  <ShopOutlined style={{ fontSize: '18px', color: '#1890ff', marginRight: '12px' }} />
                   <div>
-                    <Text type="secondary" style={{ display: 'block', fontSize: '12px' }}>Telefon raqami</Text>
-                    <Text strong>{client.number}</Text>
+                    <Text type="secondary" style={{ display: 'block', fontSize: '12px' }}>Kompaniya</Text>
+                    <Text strong>{companyName || 'Yakka tartibdagi mijoz'}</Text>
                   </div>
                 </div>
               </Col>
+              
+              {fullName && (
+                <Col span={24}>
+                  <div style={{ 
+                    display: 'flex', 
+                    alignItems: 'center', 
+                    padding: '12px',
+                    background: '#f5f5f5',
+                    borderRadius: '8px',
+                    marginBottom: '12px'
+                  }}>
+                    <UserOutlined style={{ fontSize: '18px', color: '#1890ff', marginRight: '12px' }} />
+                    <div>
+                      <Text type="secondary" style={{ display: 'block', fontSize: '12px' }}>Mas'ul shaxs / Direktor</Text>
+                      <Text strong>{fullName}</Text>
+                    </div>
+                  </div>
+                </Col>
+              )}
               
               <Col span={24}>
                 <div style={{ 
@@ -238,31 +271,29 @@ const ClientHistoryPage = () => {
                   borderRadius: '8px',
                   marginBottom: '12px'
                 }}>
-                  <EnvironmentOutlined style={{ fontSize: '18px', color: '#1890ff', marginRight: '12px' }} />
+                  <PhoneOutlined style={{ fontSize: '18px', color: '#1890ff', marginRight: '12px' }} />
                   <div>
-                    <Text type="secondary" style={{ display: 'block', fontSize: '12px' }}>Shahar</Text>
-                    <Text strong>{client.city}</Text>
+                    <Text type="secondary" style={{ display: 'block', fontSize: '12px' }}>Telefon raqami</Text>
+                    <Text strong>{client.number || 'Mavjud emas'}</Text>
                   </div>
                 </div>
               </Col>
               
-              {client.company && (
-                <Col span={24}>
-                  <div style={{ 
-                    display: 'flex', 
-                    alignItems: 'center', 
-                    padding: '12px',
-                    background: '#f5f5f5',
-                    borderRadius: '8px'
-                  }}>
-                    <BankOutlined style={{ fontSize: '18px', color: '#1890ff', marginRight: '12px' }} />
-                    <div>
-                      <Text type="secondary" style={{ display: 'block', fontSize: '12px' }}>Kompaniya</Text>
-                      <Text strong>{client.company}</Text>
-                    </div>
+              <Col span={24}>
+                <div style={{ 
+                  display: 'flex', 
+                  alignItems: 'center', 
+                  padding: '12px',
+                  background: '#f5f5f5',
+                  borderRadius: '8px'
+                }}>
+                  <EnvironmentOutlined style={{ fontSize: '18px', color: '#1890ff', marginRight: '12px' }} />
+                  <div>
+                    <Text type="secondary" style={{ display: 'block', fontSize: '12px' }}>Shahar</Text>
+                    <Text strong>{client.city || 'Mavjud emas'}</Text>
                   </div>
-                </Col>
-              )}
+                </div>
+              </Col>
             </Row>
           </Card>
         </Col>
@@ -334,7 +365,7 @@ const ClientHistoryPage = () => {
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <Text strong>Reys #{ray.id}</Text>
+                        <Text strong>Reys #{ray.rays_id || ray.id}</Text>
                         <Text type="secondary">{formatDate(ray.created_at)}</Text>
                       </div>
                     </Card>

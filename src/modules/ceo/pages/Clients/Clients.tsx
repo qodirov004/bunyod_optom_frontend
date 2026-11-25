@@ -3,7 +3,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Row, Col, Card, Typography, Table, Input, Button, Modal, Form, Space, Tooltip, Statistic, Tag, Empty, Divider, Progress, Avatar, Tabs, Alert } from 'antd';
 import { SearchOutlined, PlusOutlined, EditOutlined, DeleteOutlined, TeamOutlined, UserOutlined, DollarOutlined, 
-   ExclamationCircleOutlined, HistoryOutlined, TrophyOutlined, BellOutlined, WalletOutlined } from '@ant-design/icons';
+   ExclamationCircleOutlined, HistoryOutlined, TrophyOutlined, BellOutlined, WalletOutlined, ShopOutlined } from '@ant-design/icons';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { clientApi } from '../../api/client/clientApi';
 import { tripApi } from '../../api/trip/tripApi';
@@ -387,26 +387,36 @@ export const Clients = () => {
       width: 60,
     },
     {
-      title: 'Mijoz ismi',
-      dataIndex: 'first_name',
-      key: 'fullName',
-      render: (text: string, record: any) => (
-        <div className="client-name">
-          <Avatar icon={<UserOutlined />} style={{ marginRight: 8 }} />
-          <span>{`${record.first_name} ${record.last_name}`}</span>
-          {record.hasDebt && (
-            <Tag color="red" style={{ marginLeft: 8 }}>
-              <WalletOutlined /> Qarzdor
-            </Tag>
-          )}
-        </div>
-      ),
+      title: 'Kompaniya / Mijoz',
+      key: 'companyClient',
+      render: (text: string, record: any) => {
+        const companyName = record.company?.trim();
+        const fullName = `${record.first_name || ''} ${record.last_name || ''}`.trim();
+        const primary = companyName || fullName || '-';
+        const sub = companyName && fullName && companyName.toLowerCase() !== fullName.toLowerCase() ? fullName : '';
+        return (
+          <div className="client-name" style={{ display: 'flex', alignItems: 'center' }}>
+            <Avatar 
+              icon={companyName ? <ShopOutlined /> : <UserOutlined />} 
+              style={{ marginRight: 8, backgroundColor: companyName ? '#1890ff' : undefined, flexShrink: 0 }} 
+            />
+            <div>
+              <div style={{ fontWeight: 600 }}>{primary}</div>
+              {sub && <div style={{ fontSize: '12px', color: '#8c8c8c' }}>{sub}</div>}
+            </div>
+            {record.hasDebt && (
+              <Tag color="red" style={{ marginLeft: 8 }}>
+                <WalletOutlined /> Qarzdor
+              </Tag>
+            )}
+          </div>
+        );
+      },
     },
     {
-      title: 'Kompaniya',
-      dataIndex: 'company',
-      key: 'company',
-      render: (text: string) => text || '-',
+      title: "Mas'ul shaxs",
+      key: 'responsiblePerson',
+      render: (text: string, record: any) => `${record.first_name || ''} ${record.last_name || ''}`.trim() || '-',
     },
     {
       title: 'Telefon',
@@ -603,7 +613,7 @@ export const Clients = () => {
                         : '';
                       return (
                         <div>
-                          <Avatar icon={<UserOutlined />} style={{ marginRight: 8 }} />
+                          <Avatar icon={record.client_company ? <ShopOutlined /> : <UserOutlined />} style={{ marginRight: 8, backgroundColor: record.client_company ? '#1890ff' : undefined }} />
                           {primary}
                           {sub && (
                             <div>
@@ -668,21 +678,28 @@ export const Clients = () => {
               <Empty description="Faol mijozlar mavjud emas" />
             ) : (
               <div>
-                {clientStats.recentClients.map((client, index) => (
-                  <div 
-                    key={client.id} 
-                    className="recent-client-item"
-                    onClick={() => router.push(`/modules/ceo/clients/${client.id}`)}
-                  >
-                    <div className="recent-client-info">
-                      <Avatar size="small" icon={<UserOutlined />} />
-                      <div className="recent-client-name">
-                        {client.first_name} {client.last_name}
-                        <div className="recent-client-company">{client.company || '-'}</div>
+                {clientStats.recentClients.map((client, index) => {
+                  const companyName = client.company?.trim();
+                  const fullName = `${client.first_name || ''} ${client.last_name || ''}`.trim();
+                  const primary = companyName || fullName || '-';
+                  const sub = companyName && fullName && companyName.toLowerCase() !== fullName.toLowerCase() ? fullName : '';
+
+                  return (
+                    <div 
+                      key={client.id} 
+                      className="recent-client-item"
+                      onClick={() => router.push(`/modules/ceo/clients/${client.id}`)}
+                    >
+                      <div className="recent-client-info">
+                        <Avatar size="small" icon={companyName ? <ShopOutlined /> : <UserOutlined />} style={{ backgroundColor: companyName ? '#1890ff' : undefined }} />
+                        <div className="recent-client-name">
+                          <div style={{ fontWeight: 600 }}>{primary}</div>
+                          {sub && <div className="recent-client-company">{sub}</div>}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </Card>

@@ -2,14 +2,17 @@ export interface Cash {
     id: number;
     client: number;
     client_name: string;
-    rays: number;
-    rays_id: number;
+    client_company?: string | null;
+    rays: number | null;
+    rays_id?: number | null;
+    rays_history?: number | null;
+    rays_display_id?: number | null;
     product?: number;
     product_name?: string;
     driver: number;
     driver_name: string;
     amount: number;
-    currency: string;
+    currency: number | string;
     status: CashStatus;
     payment_way: number;
     payment_way_name: string;
@@ -31,11 +34,15 @@ export interface Cash {
 export interface CashCreate {
     id?: number;
     client: number;
-    rays: number;
+    client_name?: string;
+    client_company?: string | null;
+    rays?: number | null;
+    rays_history?: number | null;
+    rays_display_id?: number | null;
     product?: number;
     driver?: number;
     amount: number;
-    currency: number;
+    currency: number | string;
     payment_way: number;
     comment?: string;
     is_debt?: boolean;
@@ -98,6 +105,19 @@ export interface CashOverview {
 export interface RaysClient {
     id: number;
     first_name: string;
+    company?: string;
+    total_expected_amount_uzs?: number;
+    total_expected_amount_usd?: number;
+    casa_paid?: number;
+    casa_paid_uzs?: number;
+    total_remaining_uzs?: number;
+    total_remaining_usd?: number;
+    pending_paid_uzs?: number;
+    pending_count?: number;
+    pending_tx_ids?: number[];
+    has_pending?: boolean;
+    has_confirmed_debt?: boolean;
+    products?: { id: number; name: string; price_uzs?: number; price_usd?: number }[];
 }
 
 export interface RaysClientsMap {
@@ -129,8 +149,10 @@ export interface CashHistory {
     moved_at: string;
     client: number;
     client_name?: string;
+    client_company?: string | null;
     rays: number | null;
     rays_history: number | null;
+    rays_display_id?: number | null;
     product: number;
     driver: number;
     driver_name?: string;
@@ -154,6 +176,7 @@ export interface CashFilter {
     client?: number;
     driver?: number;
     rays?: number;
+    rays_history?: number;
     payment_way?: number;
     is_debt?: boolean;
     is_via_driver?: boolean;

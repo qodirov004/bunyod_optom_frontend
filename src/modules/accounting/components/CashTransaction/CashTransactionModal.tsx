@@ -10,7 +10,8 @@ import {
   Divider,
   message,
   Alert,
-  Typography
+  Typography,
+  Tag
 } from 'antd';
 import { CashCreate, RaysClientsMap } from '../../types/cash.types';
 import { cashApi } from '../../api/cash/cashApi';
@@ -57,6 +58,7 @@ const CashTransactionModal: React.FC<CashTransactionModalProps> = ({
 
   // Helper to find UZS currency ID
   const uzsId = currencies?.find(c => c.currency === 'UZS')?.id || 2;
+  const hasHistoryLink = Boolean(editingTransaction?.rays_history && !editingTransaction?.rays);
 
   const isDebt = Form.useWatch('is_debt', form);
   const totalExpectedAmount = Form.useWatch('total_expected_amount', form);
@@ -128,6 +130,9 @@ const CashTransactionModal: React.FC<CashTransactionModalProps> = ({
         if (editingTransaction.rays) {
           setSelectedRays(editingTransaction.rays);
           updateAvailableClients(editingTransaction.rays);
+        } else {
+          setSelectedRays(null);
+          setAvailableClients([]);
         }
       } else {
         setSelectedRays(null);
@@ -159,6 +164,12 @@ const CashTransactionModal: React.FC<CashTransactionModalProps> = ({
       setAvailableClients([]);
     }
   };
+
+  useEffect(() => {
+    if (selectedRays && raysData.length > 0) {
+      updateAvailableClients(selectedRays);
+    }
+  }, [raysData, selectedRays]);
 
   const handleRaysChange = (value: number) => {
     setSelectedRays(value);
@@ -217,7 +228,7 @@ const CashTransactionModal: React.FC<CashTransactionModalProps> = ({
       setLoading(true);
 
       let raysId = values.rays;
-      if (isDebtRepayment && (!raysId || raysId === 0)) {
+      if (!hasHistoryLink && isDebtRepayment && (!raysId || raysId === 0)) {
         const validRays = await findValidRaysForClient(values.client);
         if (validRays) {
           raysId = validRays;
@@ -253,7 +264,9 @@ const CashTransactionModal: React.FC<CashTransactionModalProps> = ({
 
       const submitData: any = {
         client: values.client,
-        rays: raysId,
+        ...(hasHistoryLink
+          ? { rays_history: editingTransaction?.rays_history }
+          : { rays: raysId }),
         ...(values.driver && { driver: values.driver }),
         ...(values.product && { product: values.product }),
         amount: paidNow,
@@ -343,25 +356,33 @@ const CashTransactionModal: React.FC<CashTransactionModalProps> = ({
           client: preSelectedClient
         }}
       >
-        <Form.Item
-          name="rays"
-          label="Reys"
-          rules={[{ required: true, message: 'Iltimos, reysni tanlang' }]}
-        >
-          <Select
-            placeholder="Reysni tanlang"
-            onChange={handleRaysChange}
-            showSearch
-            optionFilterProp="children"
-            disabled={isDebtRepayment}
+        {hasHistoryLink ? (
+          <Form.Item label="Reys (Tarix / Qarz)">
+            <Tag color="orange" style={{ fontSize: 13, padding: '4px 10px' }}>
+              Reys #{editingTransaction?.rays_display_id ?? editingTransaction?.rays_history} (Yakunlangan)
+            </Tag>
+          </Form.Item>
+        ) : (
+          <Form.Item
+            name="rays"
+            label="Reys"
+            rules={[{ required: true, message: 'Iltimos, reysni tanlang' }]}
           >
-            {raysData.map(rays => (
-              <Option key={`rays-option-${rays.rays_id}`} value={rays.rays_id}>
-                Reys #{rays.rays_id}
-              </Option>
-            ))}
-          </Select>
-        </Form.Item>
+            <Select
+              placeholder="Reysni tanlang"
+              onChange={handleRaysChange}
+              showSearch
+              optionFilterProp="children"
+              disabled={isDebtRepayment}
+            >
+              {raysData.map(rays => (
+                <Option key={`rays-option-${rays.rays_id}`} value={rays.rays_id}>
+                  Reys #{rays.rays_id}
+                </Option>
+              ))}
+            </Select>
+          </Form.Item>
+        )}
 
         <Form.Item
           name="client"
@@ -371,10 +392,21 @@ const CashTransactionModal: React.FC<CashTransactionModalProps> = ({
           <Select
             placeholder="Mijozni tanlang"
             onChange={handleClientChange}
-            disabled={!selectedRays || isDebtRepayment}
+            disabled={hasHistoryLink || !selectedRays || isDebtRepayment}
             showSearch
             optionFilterProp="children"
           >
+            {editingTransaction?.client &&
+              !availableClients.some(c => c.id === editingTransaction.client) && (
+                <Option
+                  key={`client-fallback-${editingTransaction.client}`}
+                  value={editingTransaction.client}
+                >
+                  {editingTransaction.client_company ||
+                    editingTransaction.client_name ||
+                    `Mijoz #${editingTransaction.client}`}
+                </Option>
+              )}
             {availableClients.map(client => (
               <Option key={`client-option-${client.id}`} value={client.id}>
                 {client.company

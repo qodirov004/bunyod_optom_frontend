@@ -91,9 +91,10 @@ export const cashApi = {
         }
     },
 
-    getAllClientDebts: async () => {
+    getAllClientDebts: async (includePaid = false) => {
         try {
-            const response = await axiosInstance.get('/casa/all-debts/');
+            const url = includePaid ? '/casa/all-debts/?include_paid=true' : '/casa/all-debts/';
+            const response = await axiosInstance.get(url);
             return response.data;
         } catch (error) {
             console.error('Error fetching client debts:', error);
@@ -312,9 +313,10 @@ export const getCashDetails = async (id: number): Promise<Cash> => {
     }
 };
 
-export const getAllClientDebts = async () => {
+export const getAllClientDebts = async (includePaid = false) => {
     try {
-        const response = await axiosInstance.get('/casa/all-debts/');
+        const url = includePaid ? '/casa/all-debts/?include_paid=true' : '/casa/all-debts/';
+        const response = await axiosInstance.get(url);
         return response.data;
     } catch (error) {
         console.error('Error fetching client debts:', error);
