@@ -1,7 +1,8 @@
 import { Table, Space, Tag, Button, Typography, Card, Badge, Empty, Modal, Alert, Checkbox, Input, Spin, Divider, message } from 'antd'
 import type { Breakpoint } from 'antd'
-import { CheckCircleOutlined, EnvironmentOutlined, DollarOutlined, UserOutlined, CarFilled, WarningOutlined, CheckOutlined, WalletOutlined, PhoneOutlined, CarOutlined, ShopOutlined, ReloadOutlined, UnorderedListOutlined } from '@ant-design/icons'
+import { CheckCircleOutlined, EnvironmentOutlined, DollarOutlined, UserOutlined, CarFilled, WarningOutlined, CheckOutlined, WalletOutlined, PhoneOutlined, CarOutlined, ShopOutlined, ReloadOutlined, UnorderedListOutlined, PlusOutlined } from '@ant-design/icons'
 import React, { useState } from 'react'
+import AddCargoModal from './AddCargoModal'
 import { RaysResponseType } from '@/modules/accounting/types/freight'
 import { formatCurrency } from '@/utils/formatCurrency'
 import { API_URLS } from '@/api/apiConfig'
@@ -111,6 +112,8 @@ const TripTable = ({
   const [selectedCompleteTrip, setSelectedCompleteTrip] = useState<RaysResponseType | null>(null)
   const [clientStates, setClientStates] = useState<CompleteClientState[]>([])
   const [confirmingTxId, setConfirmingTxId] = useState<number | null>(null)
+  const [addCargoModalVisible, setAddCargoModalVisible] = useState(false)
+  const [selectedAddCargoTrip, setSelectedAddCargoTrip] = useState<RaysResponseType | null>(null)
 
   // Reyslar ro'yxatini saralash va cheklash
   const displayTrips = limit
@@ -502,6 +505,19 @@ const TripTable = ({
           {!record.is_completed && (
             <>
               <Button
+                type="default"
+                size="small"
+                icon={<PlusOutlined />}
+                style={{ color: '#52c41a', borderColor: '#52c41a' }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedAddCargoTrip(record);
+                  setAddCargoModalVisible(true);
+                }}
+              >
+                Yuk qo&apos;shish
+              </Button>
+              <Button
                 type="primary"
                 size="small"
                 danger
@@ -685,6 +701,25 @@ const TripTable = ({
                     >
                       Batafsil
                     </Button>
+
+                    {!isCompleted && (
+                      <Button
+                        icon={<PlusOutlined />}
+                        style={{
+                          borderRadius: '6px',
+                          borderColor: '#52c41a',
+                          color: '#52c41a',
+                          background: '#f6ffed'
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedAddCargoTrip(trip);
+                          setAddCargoModalVisible(true);
+                        }}
+                      >
+                        Yuk qo&apos;shish
+                      </Button>
+                    )}
 
                     {!isCompleted && (
                       <Button
@@ -1221,6 +1256,18 @@ const TripTable = ({
           )}
         </div>
       </Modal>
+      {/* Add Cargo Modal for active trips */}
+      <AddCargoModal
+        trip={selectedAddCargoTrip}
+        open={addCargoModalVisible}
+        onClose={() => {
+          setAddCargoModalVisible(false);
+          setSelectedAddCargoTrip(null);
+        }}
+        onSuccess={() => {
+          queryClient.invalidateQueries();
+        }}
+      />
     </>
   )
 }

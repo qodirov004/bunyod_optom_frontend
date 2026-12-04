@@ -41,13 +41,15 @@ import {
   DashboardOutlined,
   PhoneOutlined,
   ToolOutlined,
-  AuditOutlined
+  AuditOutlined,
+  PlusOutlined
 } from '@ant-design/icons'
 import axiosInstance from '@/api/axiosInstance'
 import dayjs from 'dayjs'
 import { useRouter, useParams } from 'next/navigation'
 import './styles.css'
 import { useCurrencies } from '../../hooks/useCurrencies'
+import AddCargoModal from '../FreightDelivery/components/AddCargoModal'
 
 const { Title, Text, Paragraph } = Typography
 const { Panel } = Collapse
@@ -483,6 +485,7 @@ const FreightDetailPage = () => {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState('overview')
+  const [addCargoModalVisible, setAddCargoModalVisible] = useState(false)
   const { currencies } = useCurrencies()
 
   const id = params?.id
@@ -764,6 +767,15 @@ const FreightDetailPage = () => {
 
           <div className="header-right">
             <Space>
+              {tripData && !tripData.is_completed && (
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  onClick={() => setAddCargoModalVisible(true)}
+                >
+                  Yuk qo&apos;shish
+                </Button>
+              )}
               <Button
                 icon={<ReloadOutlined />}
                 onClick={handleRetry}
@@ -777,6 +789,13 @@ const FreightDetailPage = () => {
         <Card className="detail-tabs">
           <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} />
         </Card>
+
+        <AddCargoModal
+          trip={tripData}
+          open={addCargoModalVisible}
+          onClose={() => setAddCargoModalVisible(false)}
+          onSuccess={fetchTripDetails}
+        />
       </div>
     </TripContext.Provider>
   );

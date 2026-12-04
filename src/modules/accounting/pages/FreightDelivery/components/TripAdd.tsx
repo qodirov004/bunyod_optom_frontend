@@ -17,21 +17,22 @@ import {
   Spin,
   Empty,
   Tabs,
-  Modal,
-  Checkbox,
   DatePicker,
   Alert,
+  Segmented,
 } from 'antd'
+import type { FormInstance } from 'antd'
 import dayjs from 'dayjs'
 import {
   PlusOutlined,
   UserOutlined,
   ShoppingCartOutlined,
-  DeleteOutlined
+  DeleteOutlined,
+  ArrowRightOutlined,
 } from '@ant-design/icons'
 import axiosInstance from '@/api/axiosInstance'
 import { API_URLS } from '@/api/apiConfig'
-import { createRays, fetchFromLocations, fetchToLocations } from '@/modules/accounting/api/freight/freightapi'
+import { fetchFromLocations, fetchToLocations } from '@/modules/accounting/api/freight/freightapi'
 import '../style/TripAdd.module.css'
 import { FromLocation, ToLocation, ProductCreate } from '../../../types/freight.types'
 import { freightApi } from '../../../api/freight/freightapi'
@@ -44,6 +45,8 @@ const { Text } = Typography
 
 // Define local storage key
 const DRAFT_TRIP_DATA_KEY = 'draft_trip_data';
+
+type TripDirection = 'outbound' | 'return';
 
 interface Client {
   id: number;
@@ -59,6 +62,8 @@ interface Driver {
   fullname: string;
   phone_number: string;
   is_busy?: boolean;
+  driver_id?: number;
+  driver?: { id?: number };
 }
 
 interface Car {
@@ -68,15 +73,17 @@ interface Car {
   number: string;
   is_busy?: boolean;
 }
+
 interface Fourgon {
   id: number;
   name: string;
   number: string;
   is_busy?: boolean;
 }
+
 interface ClientProduct {
-  id?: number; 
-  tempId: string; 
+  id?: number;
+  tempId: string;
   name: string;
   price: number;
   count: number;
@@ -92,6 +99,24 @@ interface SelectedClientData {
   products: ClientProduct[];
 }
 
+interface DirectionState {
+  isEmpty: boolean;
+  selectedClients: SelectedClientData[];
+  currentClientId: number | null;
+  activeTabKey: string;
+  emptyFromLocation?: number;
+  emptyToLocation?: number;
+}
+
+const createInitialDirectionState = (): DirectionState => ({
+  isEmpty: false,
+  selectedClients: [],
+  currentClientId: null,
+  activeTabKey: '0',
+  emptyFromLocation: undefined,
+  emptyToLocation: undefined,
+});
+
 // Product form values type
 interface ProductFormValues {
   name: string;
@@ -100,6 +125,13 @@ interface ProductFormValues {
   description?: string;
   from_location?: string;
   to_location?: string;
+}
+
+interface PaymentClientItem extends Client {
+  director_name: string;
+  total_expected_amount_uzs: number;
+  total_expected_amount_usd: number;
+  products: ClientProduct[];
 }
 
 // Trip form values type
@@ -117,9 +149,7 @@ interface TripFormValues {
   dp_information?: string;
   count?: number;
   country?: number;
-  is_empty_outbound?: boolean;
-  is_empty_return?: boolean;
-  created_at?: any;
+  created_at?: dayjs.Dayjs | string | null;
 }
 
 interface TripAddProps {
@@ -134,38 +164,23 @@ const generateTempId = () => {
 };
 
 // Helper functions for local storage
-const saveDraftToStorage = (selectedClients: SelectedClientData[]) => {
+const saveDraftToStorage = (draft: { outbound: DirectionState; return: DirectionState }) => {
   try {
-    // Don't save if there are no clients or products
-    if (!selectedClients || selectedClients.length === 0) {
+    const hasProducts =
+      draft.outbound.selectedClients.some(client => client.products?.length > 0) ||
+      draft.return.selectedClients.some(client => client.products?.length > 0);
+    if (!hasProducts && !draft.outbound.isEmpty && !draft.return.isEmpty) {
       return;
     }
-    
-    // Check if there are any products to save
-    const hasProducts = selectedClients.some(client => client.products && client.products.length > 0);
-    if (!hasProducts) {
-      return;
-    }
-    
-    localStorage.setItem(DRAFT_TRIP_DATA_KEY, JSON.stringify(selectedClients));
+
+    localStorage.setItem(DRAFT_TRIP_DATA_KEY, JSON.stringify(draft));
   } catch (error) {
     console.error('Error saving draft to localStorage:', error);
   }
 };
 
-const loadDraftFromStorage = (): SelectedClientData[] | null => {
-  try {
-    const savedData = localStorage.getItem(DRAFT_TRIP_DATA_KEY);
-    return savedData ? JSON.parse(savedData) : null;
-  } catch (error) {
-    console.error('Error loading draft from localStorage:', error);
-  }
-  return null;
-};
-
 const clearDraftFromStorage = () => {
   try {
-    // Verify that localStorage exists before removing
     if (typeof window !== 'undefined' && window.localStorage) {
       localStorage.removeItem(DRAFT_TRIP_DATA_KEY);
       console.log('Draft data cleared from localStorage');
@@ -175,22 +190,438 @@ const clearDraftFromStorage = () => {
   }
 };
 
-const TripAdd: React.FC<TripAddProps> = ({ 
+const isProductDuplicate = (product1: ClientProduct, product2: ClientProduct): boolean => {
+  return (
+    product1.name === product2.name &&
+    product1.price === product2.price &&
+    product1.count === product2.count &&
+    product1.from_location === product2.from_location &&
+    product1.to_location === product2.to_location
+  );
+};
+
+const formatClientLabel = (client: Client) =>
+  client.company || `${client.first_name} ${client.last_name}`.trim();
+
+const formatNumberInput = (value: string | number | undefined) =>
+  value !== undefined && value !== null && value !== ''
+    ? `${value}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+    : '';
+
+const parseNumberInput = (value: string | undefined): string =>
+  value ? value.replace(/\$\s?|(,*)/g, '') : '';
+
+interface TripDirectionCardProps {
+  direction: TripDirection;
+  title: string;
+  emptyTagColor: string;
+  emptyBadgeText: string;
+  requireEmptyRoute: boolean;
+  state: DirectionState;
+  productForm: FormInstance<ProductFormValues>;
+  clients: Client[];
+  fromLocations: FromLocation[];
+  toLocations: ToLocation[];
+  onToggleMode: (isEmpty: boolean) => void;
+  onEmptyRouteChange: (field: 'emptyFromLocation' | 'emptyToLocation', value?: number) => void;
+  onAddClient: (clientId: number) => void;
+  onRemoveClient: (clientIndex: number) => void;
+  onTabChange: (activeKey: string) => void;
+  onTabClick: (clientId: number) => void;
+  onAddProduct: (values: ProductFormValues) => void;
+  onRemoveProduct: (clientIndex: number, productIndex: number) => void;
+}
+
+const TripDirectionCard: React.FC<TripDirectionCardProps> = ({
+  direction,
+  title,
+  emptyTagColor,
+  emptyBadgeText,
+  requireEmptyRoute,
+  state,
+  productForm,
+  clients,
+  fromLocations,
+  toLocations,
+  onToggleMode,
+  onEmptyRouteChange,
+  onAddClient,
+  onRemoveClient,
+  onTabChange,
+  onTabClick,
+  onAddProduct,
+  onRemoveProduct,
+}) => {
+  const clientTabs = state.selectedClients.map((clientData, index) => ({
+    key: index.toString(),
+    label: (
+      <span>
+        {formatClientLabel(clientData.client)}
+        <Tag color="blue" style={{ marginLeft: 8 }}>
+          {clientData.products.length}
+        </Tag>
+      </span>
+    ),
+    children: (
+      <div key={`${direction}-client-tab-${index}`}>
+        <div className="client-info" style={{ marginBottom: 16 }}>
+          <Space>
+            <UserOutlined />
+            <Text strong>{formatClientLabel(clientData.client)}</Text>
+            <Text>({clientData.client.number})</Text>
+            <Button
+              type="text"
+              danger
+              onClick={() => onRemoveClient(index)}
+            >
+              O`chirish
+            </Button>
+          </Space>
+        </div>
+
+        <Card
+          title="Mahsulot qo'shish"
+          size="small"
+          variant="borderless"
+          style={{ marginBottom: 16, background: '#fcfcfc', border: '1px solid #f0f0f0', borderRadius: 8 }}
+        >
+          <Form
+            form={productForm}
+            name={`product-form-${direction}`}
+            layout="vertical"
+            onFinish={onAddProduct}
+          >
+            <Row gutter={[12, 12]}>
+              <Col span={24} sm={12}>
+                <Form.Item
+                  name="name"
+                  label="Mahsulot nomi"
+                  rules={[{ required: true, message: 'Mahsulot nomini kiriting!' }]}
+                >
+                  <Input placeholder="Mahsulot nomi" />
+                </Form.Item>
+              </Col>
+
+              <Col span={12} sm={6}>
+                <Form.Item
+                  name="price"
+                  label="Narxi (so'mda)"
+                  rules={[{ required: true, message: 'Narxni kiriting!' }]}
+                >
+                  <InputNumber
+                    placeholder="Narx"
+                    min={0}
+                    style={{ width: '100%' }}
+                    formatter={formatNumberInput}
+                    parser={parseNumberInput}
+                  />
+                </Form.Item>
+              </Col>
+
+              <Col span={12} sm={6}>
+                <Form.Item
+                  name="count"
+                  label="Kubi"
+                  rules={[{ required: true, message: 'Kubini kiriting!' }]}
+                >
+                  <InputNumber
+                    placeholder="Kubi"
+                    min={1}
+                    style={{ width: '100%' }}
+                  />
+                </Form.Item>
+              </Col>
+            </Row>
+
+            <Row gutter={[12, 12]}>
+              <Col span={24} sm={12}>
+                <Form.Item
+                  name="from_location"
+                  label="Qayerdan"
+                  rules={[{ required: true, message: 'Please select origin location' }]}
+                >
+                  <Select placeholder="Select origin location" showSearch optionFilterProp="children">
+                    {fromLocations.map(location => (
+                      <Option key={location.id} value={location.id}>
+                        {location.name}
+                      </Option>
+                    ))}
+                  </Select>
+                </Form.Item>
+              </Col>
+
+              <Col span={24} sm={12}>
+                <Form.Item
+                  name="to_location"
+                  label="Qayerga"
+                  rules={[{ required: true, message: 'Please select destination location' }]}
+                >
+                  <Select placeholder="Select destination location" showSearch optionFilterProp="children">
+                    {toLocations.map(location => (
+                      <Option key={location.id} value={location.id}>
+                        {location.name}
+                      </Option>
+                    ))}
+                  </Select>
+                </Form.Item>
+              </Col>
+            </Row>
+
+            <Row gutter={[12, 12]}>
+              <Col span={24}>
+                <Form.Item
+                  name="description"
+                  label="Izoh"
+                >
+                  <TextArea placeholder="Izoh" rows={2} />
+                </Form.Item>
+              </Col>
+            </Row>
+
+            <Form.Item style={{ marginBottom: 0 }}>
+              <Button
+                type="primary"
+                htmlType="submit"
+                icon={<PlusOutlined />}
+              >
+                Mahsulot qo`shish
+              </Button>
+            </Form.Item>
+          </Form>
+        </Card>
+
+        {clientData.products.length > 0 ? (
+          <Card title="Qo'shilgan mahsulotlar" size="small" style={{ marginTop: 12 }}>
+            <Table
+              size="small"
+              scroll={{ x: 500 }}
+              dataSource={clientData.products}
+              rowKey={(record) => record.tempId}
+              columns={[
+                {
+                  title: 'Mahsulot nomi',
+                  dataIndex: 'name',
+                  key: 'name',
+                  ellipsis: true,
+                  render: (name) => <span style={{ fontWeight: 500 }}>{name}</span>,
+                },
+                {
+                  title: 'Narxi',
+                  dataIndex: 'price',
+                  key: 'price',
+                  align: 'right',
+                  width: 120,
+                  render: (price) => <span style={{ whiteSpace: 'nowrap' }}>{Number(price).toLocaleString()} so&apos;m</span>,
+                },
+                {
+                  title: 'Kubi',
+                  dataIndex: 'count',
+                  key: 'count',
+                  align: 'center',
+                  width: 80,
+                  render: (count) => <span style={{ whiteSpace: 'nowrap' }}>{count}</span>,
+                },
+                {
+                  title: 'Umumiy',
+                  key: 'total',
+                  align: 'right',
+                  width: 130,
+                  render: (_, record) => <span style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{Number(record.price).toLocaleString()} so&apos;m</span>,
+                },
+                {
+                  title: 'Amallar',
+                  key: 'action',
+                  align: 'center',
+                  width: 75,
+                  render: (_, _record, productIndex) => (
+                    <Button
+                      type="text"
+                      danger
+                      size="small"
+                      icon={<DeleteOutlined />}
+                      onClick={() => onRemoveProduct(index, productIndex)}
+                    >
+                      O`chirish
+                    </Button>
+                  ),
+                },
+              ]}
+              pagination={false}
+              summary={(pageData) => {
+                const totalPrice = pageData.reduce((sum, current) => sum + (Number(current.price) || 0), 0);
+                const totalCount = pageData.reduce((sum, current) => sum + (Number(current.count) || 0), 0);
+                return (
+                  <Table.Summary.Row style={{ background: '#fafafa', fontWeight: 600 }}>
+                    <Table.Summary.Cell index={0} colSpan={2}>
+                      <Text strong style={{ whiteSpace: 'nowrap' }}>Jami:</Text>
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={2} align="center">
+                      <Text strong style={{ whiteSpace: 'nowrap' }}>{totalCount}</Text>
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={3} align="right">
+                      <Text strong style={{ whiteSpace: 'nowrap', color: '#1677ff' }}>
+                        {totalPrice.toLocaleString()} so&apos;m
+                      </Text>
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={4} />
+                  </Table.Summary.Row>
+                );
+              }}
+            />
+          </Card>
+        ) : (
+          <Empty description="Hali mahsulot qo'shilmagan" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+        )}
+      </div>
+    ),
+  }));
+
+  return (
+    <Card
+      title={
+        <Space>
+          <span>{title}</span>
+          <Tag color={state.isEmpty ? emptyTagColor : 'green'}>
+            {state.isEmpty ? emptyBadgeText : 'Yuk bilan'}
+          </Tag>
+        </Space>
+      }
+      extra={
+        <Segmented
+          size="small"
+          value={state.isEmpty ? 'empty' : 'loaded'}
+          options={[
+            { label: 'Yuk bilan', value: 'loaded' },
+            { label: "Bo'sh (pustoy)", value: 'empty' },
+          ]}
+          onChange={(val) => onToggleMode(val === 'empty')}
+        />
+      }
+      variant="borderless"
+      style={{
+        marginBottom: 16,
+        border: state.isEmpty ? '1px solid #ffd591' : '1px solid #f0f0f0',
+        borderRadius: 8,
+      }}
+    >
+      {state.isEmpty ? (
+        <div>
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 12 }}
+            message={`${title} yo'nalishi bo'sh (pustoy) sifatida belgilanadi`}
+            description="Bu yo'nalish uchun mijoz va mahsulot qo'shish shart emas."
+          />
+          <Row gutter={[12, 12]}>
+            <Col span={24} sm={12}>
+              <div style={{ marginBottom: 6, fontWeight: 500 }}>
+                Qayerdan {requireEmptyRoute && <span style={{ color: '#ff4d4f' }}>*</span>}
+              </div>
+              <Select
+                placeholder="Qayerdan (ixtiyoriy, to'liq bo'sh reysda shart)"
+                allowClear
+                showSearch
+                optionFilterProp="children"
+                style={{ width: '100%' }}
+                value={state.emptyFromLocation}
+                onChange={(val) => onEmptyRouteChange('emptyFromLocation', val)}
+              >
+                {fromLocations.map(location => (
+                  <Option key={location.id} value={location.id}>
+                    {location.name}
+                  </Option>
+                ))}
+              </Select>
+            </Col>
+            <Col span={24} sm={12}>
+              <div style={{ marginBottom: 6, fontWeight: 500 }}>
+                Qayerga {requireEmptyRoute && <span style={{ color: '#ff4d4f' }}>*</span>}
+              </div>
+              <Select
+                placeholder="Qayerga (ixtiyoriy, to'liq bo'sh reysda shart)"
+                allowClear
+                showSearch
+                optionFilterProp="children"
+                style={{ width: '100%' }}
+                value={state.emptyToLocation}
+                onChange={(val) => onEmptyRouteChange('emptyToLocation', val)}
+              >
+                {toLocations.map(location => (
+                  <Option key={location.id} value={location.id}>
+                    {location.name}
+                  </Option>
+                ))}
+              </Select>
+            </Col>
+          </Row>
+        </div>
+      ) : (
+        <div>
+          <Form.Item label="Mijoz qo'shish" style={{ marginBottom: 12 }}>
+            <Select
+              placeholder="Mijoz tanlang"
+              showSearch
+              style={{ width: '100%' }}
+              optionFilterProp="children"
+              onChange={(val) => onAddClient(Number(val))}
+              value={undefined}
+            >
+              {clients.map(client => (
+                <Option
+                  key={client.id}
+                  value={client.id}
+                  disabled={state.selectedClients.some(c => c.client.id === client.id)}
+                >
+                  {formatClientLabel(client)} ({client.number})
+                </Option>
+              ))}
+            </Select>
+          </Form.Item>
+
+          {state.selectedClients.length > 0 ? (
+            <div className="client-tabs">
+              <Tabs
+                activeKey={state.activeTabKey}
+                onChange={onTabChange}
+                type="card"
+                items={clientTabs}
+                onTabClick={(key) => {
+                  const idx = parseInt(key, 10);
+                  if (state.selectedClients[idx]) {
+                    onTabClick(state.selectedClients[idx].client.id);
+                  }
+                }}
+              />
+            </div>
+          ) : (
+            <Empty
+              description="Hali mijozlar qo'shilmagan. Yuqoridagi ro'yxatdan mijoz tanlang."
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+            />
+          )}
+        </div>
+      )}
+    </Card>
+  );
+};
+
+const TripAdd: React.FC<TripAddProps> = ({
   onSuccess,
   title = "Yangi reys qo'shish",
-  autoCompleteToHistory = false
+  autoCompleteToHistory = false,
 }) => {
   const [form] = Form.useForm()
-  const [productForm] = Form.useForm()
+  const [outboundProductForm] = Form.useForm<ProductFormValues>()
+  const [returnProductForm] = Form.useForm<ProductFormValues>()
   const [loading, setLoading] = useState(false)
   const [drivers, setDrivers] = useState<Driver[]>([])
   const [clients, setClients] = useState<Client[]>([])
   const [cars, setCars] = useState<Car[]>([])
   const [fourgons, setFourgons] = useState<Fourgon[]>([])
   const [fetchingData, setFetchingData] = useState(true)
-  const [selectedClients, setSelectedClients] = useState<SelectedClientData[]>([])
-  const [currentClientId, setCurrentClientId] = useState<number | null>(null)
-  const [activeTabKey, setActiveTabKey] = useState<string>("0")
+  const [outboundState, setOutboundState] = useState<DirectionState>(createInitialDirectionState)
+  const [returnState, setReturnState] = useState<DirectionState>(createInitialDirectionState)
   const [completedClientIds, setCompletedClientIds] = useState<number[]>([])
   const [fromLocations, setFromLocations] = useState<FromLocation[]>([])
   const [toLocations, setToLocations] = useState<ToLocation[]>([])
@@ -198,60 +629,46 @@ const TripAdd: React.FC<TripAddProps> = ({
   const [selectedRaysId, setSelectedRaysId] = useState<number | null>(null)
   const { countries: apiCountries, loading: countriesLoading } = useCountries();
   const [messageApi, contextHolder] = message.useMessage();
-  const [paymentClients, setPaymentClients] = useState<any[]>([]);
+  const [paymentClients, setPaymentClients] = useState<PaymentClientItem[]>([]);
 
-  // Helper function to check if two products are duplicates
-  const isProductDuplicate = (product1: ClientProduct, product2: ClientProduct): boolean => {
-    return (
-      product1.name === product2.name && 
-      product1.price === product2.price && 
-      product1.count === product2.count &&
-      product1.from_location === product2.from_location &&
-      product1.to_location === product2.to_location
-    );
-  };
+  const getDirectionUpdater = (direction: TripDirection) =>
+    direction === 'outbound' ? setOutboundState : setReturnState;
+
+  const getDirectionProductForm = (direction: TripDirection) =>
+    direction === 'outbound' ? outboundProductForm : returnProductForm;
 
   // Clear any saved draft when component mounts - always start fresh
   useEffect(() => {
     clearDraftFromStorage();
   }, []);
 
-  // Save draft when selectedClients changes, but with debounce
+  // Save draft when direction states change, with debounce
   useEffect(() => {
-    // Skip saving if there are no clients or if we're in the process of loading
-    if (selectedClients.length === 0 || fetchingData) {
+    if (fetchingData) {
       return;
     }
-    
-    // Check if there are any products to save
-    const hasProducts = selectedClients.some(client => client.products && client.products.length > 0);
-    if (!hasProducts) {
+
+    const hasProducts =
+      outboundState.selectedClients.some(client => client.products?.length > 0) ||
+      returnState.selectedClients.some(client => client.products?.length > 0);
+    if (!hasProducts && !outboundState.isEmpty && !returnState.isEmpty) {
       return;
     }
-    
-    // Use a debounce to avoid too frequent saves
+
     const timeoutId = setTimeout(() => {
-      console.log('Saving draft to localStorage...');
-      saveDraftToStorage(selectedClients);
-    }, 1000); // 1 second delay
-    
-    // Cleanup timeout on next change
+      saveDraftToStorage({ outbound: outboundState, return: returnState });
+    }, 1000);
+
     return () => clearTimeout(timeoutId);
-  }, [selectedClients, fetchingData]);
+  }, [outboundState, returnState, fetchingData]);
 
   // Kerakli ma'lumotlarni yuklash
   useEffect(() => {
     const fetchData = async () => {
       try {
-        console.log('API URLs:', API_URLS);
         try {
           const driversRes = await axiosInstance.get(`${API_URLS.drivers}?status=driver`);
           setDrivers(driversRes.data || []);
-          console.log('Drivers data:', driversRes.data);
-
-          if (driversRes.data && driversRes.data.length > 0) {
-            console.log('Driver ID example:', driversRes.data[0].id, typeof driversRes.data[0].id);
-          }
         } catch (error) {
           console.error('Haydovchilarni yuklashda xatolik:', error);
           messageApi.error('Haydovchilarni yuklashda xatolik');
@@ -260,11 +677,6 @@ const TripAdd: React.FC<TripAddProps> = ({
         try {
           const clientsRes = await axiosInstance.get('/clients/');
           setClients(clientsRes.data || []);
-          console.log('Clients data:', clientsRes.data);
-
-          if (clientsRes.data && clientsRes.data.length > 0) {
-            console.log('Client ID example:', clientsRes.data[0].id, typeof clientsRes.data[0].id);
-          }
         } catch (error) {
           console.error('Mijozlarni yuklashda xatolik:', error);
           messageApi.error('Mijozlarni yuklashda xatolik');
@@ -273,11 +685,6 @@ const TripAdd: React.FC<TripAddProps> = ({
         try {
           const carsRes = await axiosInstance.get(API_URLS.cars);
           setCars(carsRes.data || []);
-          console.log('Cars data:', carsRes.data);
-
-          if (carsRes.data && carsRes.data.length > 0) {
-            console.log('Car ID example:', carsRes.data[0].id, typeof carsRes.data[0].id);
-          }
         } catch (error) {
           console.error('Mashinalarni yuklashda xatolik:', error);
           messageApi.error('Mashinalarni yuklashda xatolik');
@@ -286,11 +693,6 @@ const TripAdd: React.FC<TripAddProps> = ({
         try {
           const fourgonsRes = await axiosInstance.get(API_URLS.vans);
           setFourgons(fourgonsRes.data || []);
-          console.log('Fourgons data:', fourgonsRes.data);
-
-          if (fourgonsRes.data && fourgonsRes.data.length > 0) {
-            console.log('Fourgon ID example:', fourgonsRes.data[0].id, typeof fourgonsRes.data[0].id);
-          }
         } catch (error) {
           console.error('Furgonlarni yuklashda xatolik:', error);
           messageApi.error('Furgonlarni yuklashda xatolik');
@@ -307,12 +709,10 @@ const TripAdd: React.FC<TripAddProps> = ({
         try {
           const toLocationsRes = await fetchToLocations();
           setToLocations(toLocationsRes);
-          console.log('To locations:', toLocationsRes);
         } catch (error) {
           console.error('Error loading to locations:', error);
           messageApi.error('Failed to load destination locations');
         }
-
       } catch (error) {
         console.error('Ma\'lumotlarni olishda xatolik:', error);
         messageApi.error('Ma\'lumotlarni olishda xatolik yuz berdi');
@@ -326,26 +726,18 @@ const TripAdd: React.FC<TripAddProps> = ({
 
   // Add cleanup on component unmount and handle page navigation
   useEffect(() => {
-    // Handle browser refresh or tab close
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      // If there's data in localStorage, ask for confirmation
       const savedData = localStorage.getItem(DRAFT_TRIP_DATA_KEY);
       if (savedData) {
-        // This shows a browser confirmation dialog
         e.preventDefault();
         e.returnValue = '';
       }
     };
 
-    // Add event listener for page unload
     window.addEventListener('beforeunload', handleBeforeUnload);
-    
+
     return () => {
-      // Remove event listener
       window.removeEventListener('beforeunload', handleBeforeUnload);
-      
-      // Clear draft from localStorage when component unmounts
-      // Only clear if not in the middle of a submission
       if (!loading) {
         clearDraftFromStorage();
       }
@@ -358,7 +750,6 @@ const TripAdd: React.FC<TripAddProps> = ({
       const busyCars = cars.filter(car => car.is_busy).length;
       const busyFurgons = fourgons.filter(furgon => furgon.is_busy).length;
 
-      // Show message if there are busy vehicles
       if (busyDrivers > 0 || busyCars > 0 || busyFurgons > 0) {
         const messages = [];
 
@@ -379,74 +770,131 @@ const TripAdd: React.FC<TripAddProps> = ({
     }
   }, [fetchingData, drivers, cars, fourgons, messageApi]);
 
-  // Tab o'zgartirilganda
-  const handleTabChange = (activeKey: string) => {
-    setActiveTabKey(activeKey);
+  const handleToggleMode = (direction: TripDirection, isEmpty: boolean) => {
+    getDirectionUpdater(direction)(prev => ({
+      ...prev,
+      isEmpty,
+    }));
   };
 
-  // Mijoz qo'shish
-  const handleAddClient = (clientId: any) => {
+  const handleEmptyRouteChange = (
+    direction: TripDirection,
+    field: 'emptyFromLocation' | 'emptyToLocation',
+    value?: number
+  ) => {
+    getDirectionUpdater(direction)(prev => ({
+      ...prev,
+      [field]: value,
+    }));
+  };
+
+  const handleAddClient = (direction: TripDirection, clientId: number) => {
     const id = Number(clientId);
-    // Agar mijoz allaqachon tanlangan bo'lsa, qo'shmaslik
-    if (selectedClients.some(item => item.client.id === id)) {
+    const currentState = direction === 'outbound' ? outboundState : returnState;
+
+    if (currentState.selectedClients.some(item => item.client.id === id)) {
       messageApi.warning("Bu mijoz allaqachon tanlangan");
       return;
     }
 
     const client = clients.find(c => c.id === id);
-    if (client) {
-      const newClientData: SelectedClientData = {
-        client: client,
-        products: []
-      };
+    if (!client) return;
 
-      const newSelectedClients = [...selectedClients, newClientData];
-      setSelectedClients(newSelectedClients);
-
-      // Yangi qo'shilgan mijozga o'tish
-      setActiveTabKey((newSelectedClients.length - 1).toString());
-      setCurrentClientId(id);
-    }
-  };
-
-  // Mijozni o'chirish
-  const handleRemoveClient = (clientIndex: number) => {
-    const newSelectedClients = [...selectedClients];
-    newSelectedClients.splice(clientIndex, 1);
-    setSelectedClients(newSelectedClients);
-
-    // Agar hamma mijozlar o'chirilgan bo'lsa
-    if (newSelectedClients.length === 0) {
-      setCurrentClientId(null);
-      setActiveTabKey("0");
-    } else {
-      // Agar o'chirilgan mijoz tanlangan mijoz bo'lsa
-      if (parseInt(activeTabKey) === clientIndex) {
-        // Qolgan mijozlardan birinchisini tanlaymiz
-        setActiveTabKey("0");
-        setCurrentClientId(newSelectedClients[0].client.id);
-      } else if (parseInt(activeTabKey) > clientIndex) {
-        // Agar o'chirilgan mijoz tanlangan mijozdan oldin bo'lsa
-        setActiveTabKey((parseInt(activeTabKey) - 1).toString());
+    getDirectionUpdater(direction)(prev => {
+      if (prev.selectedClients.some(item => item.client.id === id)) {
+        return prev;
       }
-    }
+      const nextClients = [...prev.selectedClients, { client, products: [] }];
+      return {
+        ...prev,
+        selectedClients: nextClients,
+        activeTabKey: (nextClients.length - 1).toString(),
+        currentClientId: id,
+      };
+    });
   };
 
-  // Mijoz mahsulotini yaratish - now only adds to local state
-  const handleAddProduct = async (values: ProductFormValues) => {
-    if (!currentClientId) {
+  const handleRemoveClient = (direction: TripDirection, clientIndex: number) => {
+    getDirectionUpdater(direction)(prev => {
+      const nextClients = [...prev.selectedClients];
+      nextClients.splice(clientIndex, 1);
+
+      if (nextClients.length === 0) {
+        return {
+          ...prev,
+          selectedClients: [],
+          currentClientId: null,
+          activeTabKey: '0',
+        };
+      }
+
+      const activeIdx = parseInt(prev.activeTabKey, 10);
+      let nextTabKey = prev.activeTabKey;
+      let nextClientId = prev.currentClientId;
+
+      if (activeIdx === clientIndex) {
+        nextTabKey = '0';
+        nextClientId = nextClients[0].client.id;
+      } else if (activeIdx > clientIndex) {
+        nextTabKey = (activeIdx - 1).toString();
+      }
+
+      return {
+        ...prev,
+        selectedClients: nextClients,
+        activeTabKey: nextTabKey,
+        currentClientId: nextClientId,
+      };
+    });
+  };
+
+  const handleTabChange = (direction: TripDirection, activeKey: string) => {
+    getDirectionUpdater(direction)(prev => {
+      const idx = parseInt(activeKey, 10);
+      const nextClientId = prev.selectedClients[idx]?.client.id ?? prev.currentClientId;
+      return {
+        ...prev,
+        activeTabKey: activeKey,
+        currentClientId: nextClientId,
+      };
+    });
+  };
+
+  const handleTabClick = (direction: TripDirection, clientId: number) => {
+    getDirectionUpdater(direction)(prev => ({
+      ...prev,
+      currentClientId: clientId,
+    }));
+  };
+
+  const handleAddProduct = (direction: TripDirection, values: ProductFormValues) => {
+    const dirState = direction === 'outbound' ? outboundState : returnState;
+    const productForm = getDirectionProductForm(direction);
+    const activeClientId =
+      dirState.currentClientId ??
+      dirState.selectedClients[parseInt(dirState.activeTabKey, 10)]?.client.id ??
+      null;
+
+    if (!activeClientId) {
       messageApi.error("Avval mijozni tanlang");
       return;
     }
 
-    // Mahsulot ma'lumotlarini tekshirish
-    if (!values.name || values.price === "" || values.price === null || values.price === undefined || !values.count) {
+    const numericPrice = Number(values.price);
+    const isPriceMissing =
+      values.price === null ||
+      values.price === undefined ||
+      String(values.price).trim() === '' ||
+      Number.isNaN(numericPrice) ||
+      numericPrice < 0;
+
+    if (!values.name || isPriceMissing || !values.count) {
       messageApi.error("Mahsulot ma'lumotlarini to'liq kiriting");
       return;
     }
 
-    const clientIndex = selectedClients.findIndex(
-      item => item.client.id === currentClientId
+    const clientIndex = dirState.selectedClients.findIndex(
+      item => item.client.id === activeClientId
     );
 
     if (clientIndex === -1) {
@@ -454,71 +902,124 @@ const TripAdd: React.FC<TripAddProps> = ({
       return;
     }
 
-    try {
-      setLoading(true);
+    const newProduct: ClientProduct = {
+      tempId: generateTempId(),
+      name: values.name,
+      price: numericPrice,
+      count: Number(values.count),
+      description: values.description || '',
+      from_location: values.from_location || '',
+      to_location: values.to_location || '',
+      clientId: activeClientId,
+    };
 
-      // Generate a temporary ID for the product
-      const tempId = generateTempId();
+    const existingSimilarProduct = dirState.selectedClients[clientIndex].products.some(
+      product => isProductDuplicate(product, newProduct)
+    );
 
-      // Create local product object
-      const newProduct: ClientProduct = {
-        tempId: tempId,
-        name: values.name,
-        price: Number(values.price),
-        count: Number(values.count),
-        description: values.description || '',
-        from_location: values.from_location || '',
-        to_location: values.to_location || '',
-        clientId: currentClientId
-      };
-
-      // Check if a similar product already exists for this client using the helper function
-      const existingSimilarProduct = selectedClients[clientIndex].products.some(
-        product => isProductDuplicate(product, newProduct)
-      );
-
-      if (existingSimilarProduct) {
-        messageApi.warning("Shunga o'xshash mahsulot allaqachon qo'shilgan");
-        setLoading(false);
-        return;
-      }
-
-      // Add the product to the local state
-      const updatedClients = [...selectedClients];
-      updatedClients[clientIndex].products.push(newProduct);
-      setSelectedClients(updatedClients);
-
-      // Formani tozalash
-      productForm.resetFields();
-
-      // Muvaffaqiyatli qo'shilgan haqida xabar berish
-      messageApi.success("Mahsulot muvaffaqiyatli qo'shildi");
-    } catch (error) {
-      console.error('Error adding product:', error);
-      messageApi.error("Mahsulot qo'shishda xatolik yuz berdi");
-    } finally {
-      setLoading(false);
+    if (existingSimilarProduct) {
+      messageApi.warning("Shunga o'xshash mahsulot allaqachon qo'shilgan");
+      return;
     }
+
+    getDirectionUpdater(direction)(prev => {
+      const updatedClients = prev.selectedClients.map((clientEntry, idx) =>
+        idx === clientIndex
+          ? { ...clientEntry, products: [...clientEntry.products, newProduct] }
+          : clientEntry
+      );
+      return {
+        ...prev,
+        selectedClients: updatedClients,
+      };
+    });
+
+    productForm.resetFields();
+    messageApi.success("Mahsulot muvaffaqiyatli qo'shildi");
   };
 
-  // Mahsulotni o'chirish - now only removes from local state
-  const handleRemoveProduct = (clientIndex: number, productIndex: number) => {
-    const updatedClients = [...selectedClients];
-    updatedClients[clientIndex].products.splice(productIndex, 1);
-    setSelectedClients(updatedClients);
+  const handleRemoveProduct = (direction: TripDirection, clientIndex: number, productIndex: number) => {
+    getDirectionUpdater(direction)(prev => {
+      const updatedClients = prev.selectedClients.map((clientEntry, idx) => {
+        if (idx !== clientIndex) return clientEntry;
+        const nextProducts = [...clientEntry.products];
+        nextProducts.splice(productIndex, 1);
+        return { ...clientEntry, products: nextProducts };
+      });
+      return {
+        ...prev,
+        selectedClients: updatedClients,
+      };
+    });
+  };
+
+  // Active direction helpers
+  const activeOutboundClients = outboundState.isEmpty ? [] : outboundState.selectedClients;
+  const activeReturnClients = returnState.isEmpty ? [] : returnState.selectedClients;
+
+  const hasOutboundProducts = outboundState.selectedClients.some(client => client.products.length > 0);
+  const hasReturnProducts = returnState.selectedClients.some(client => client.products.length > 0);
+  const outboundValid = outboundState.isEmpty || hasOutboundProducts;
+  const returnValid = returnState.isEmpty || hasReturnProducts;
+  const bothEmpty = outboundState.isEmpty && returnState.isEmpty;
+  const hasEmptyRoute = Boolean(
+    (outboundState.emptyFromLocation || returnState.emptyFromLocation) &&
+    (outboundState.emptyToLocation || returnState.emptyToLocation)
+  );
+  const canSubmit = outboundValid && returnValid && (!bothEmpty || hasEmptyRoute);
+
+  const getSubmitHint = (): string | null => {
+    if (!outboundValid) {
+      return "Borish uchun kamida bitta mahsulot qo'shing yoki 'Bo'sh (pustoy)' ni tanlang.";
+    }
+    if (!returnValid) {
+      return "Qaytish uchun kamida bitta mahsulot qo'shing yoki 'Bo'sh (pustoy)' ni tanlang.";
+    }
+    if (bothEmpty && !hasEmptyRoute) {
+      return "Ikkala yo'nalish ham bo'sh bo'lganda 'Qayerdan' va 'Qayerga' manzillarini tanlang.";
+    }
+    return null;
   };
 
   // Reys qo'shish funksiyasi
   const handleTripSubmit = async (values: TripFormValues) => {
-    if (selectedClients.length === 0) {
-      messageApi.error("Iltimos, kamida bitta mijoz tanlang");
+    if (!outboundValid) {
+      messageApi.error("Borish uchun kamida bitta mijoz va mahsulot qo'shing yoki Bo'sh (pustoy) ni tanlang");
       return;
     }
 
-    // Check if any client has products
-    const hasAnyProducts = selectedClients.some(client => client.products.length > 0);
-    if (!hasAnyProducts) {
-      messageApi.error("Kamida bitta mijoz uchun mahsulot qo'shing");
+    if (!returnValid) {
+      messageApi.error("Qaytish uchun kamida bitta mijoz va mahsulot qo'shing yoki Bo'sh (pustoy) ni tanlang");
+      return;
+    }
+
+    const firstOutboundProduct = activeOutboundClients.flatMap(c => c.products)[0];
+    const firstReturnProduct = activeReturnClients.flatMap(c => c.products)[0];
+
+    const firstFromLocId =
+      (outboundState.isEmpty
+        ? outboundState.emptyFromLocation
+        : Number(firstOutboundProduct?.from_location)) ||
+      (returnState.isEmpty
+        ? returnState.emptyFromLocation
+        : Number(firstReturnProduct?.from_location)) ||
+      outboundState.emptyFromLocation ||
+      returnState.emptyFromLocation ||
+      null;
+
+    const firstToLocId =
+      (outboundState.isEmpty
+        ? outboundState.emptyToLocation
+        : Number(firstOutboundProduct?.to_location)) ||
+      (returnState.isEmpty
+        ? returnState.emptyToLocation
+        : Number(firstReturnProduct?.to_location)) ||
+      outboundState.emptyToLocation ||
+      returnState.emptyToLocation ||
+      null;
+
+    if (bothEmpty && (!firstFromLocId || !firstToLocId)) {
+      messageApi.error("Bo'sh reys uchun 'Qayerdan' va 'Qayerga' yo'nalishini tanlang");
       return;
     }
 
@@ -543,92 +1044,74 @@ const TripAdd: React.FC<TripAddProps> = ({
       return;
     }
 
-
-
-    console.log("Driver payment data:", {
-      amount: values.dp_price
-    });
-
     setLoading(true);
 
     try {
-      // IMPORTANT: First create all products in the backend
-      console.log('=== FIRST CREATING ALL PRODUCTS ===');
+      const createdProductMap = new Map<string, number>();
+      const directionalEntries: Array<{ direction: TripDirection; entries: SelectedClientData[] }> = [
+        { direction: 'outbound', entries: activeOutboundClients },
+        { direction: 'return', entries: activeReturnClients },
+      ];
 
-      // Map to track created product IDs by tempId
-      const createdProductMap = new Map();
+      for (const { direction, entries } of directionalEntries) {
+        const directionPrefix = direction === 'outbound' ? '[Borish]' : '[Qaytish]';
+        for (const selectedClient of entries) {
+          for (const product of selectedClient.products) {
+            try {
+              const trimmedDesc = (product.description || '').trim();
+              const formattedDescription = trimmedDesc
+                ? `${directionPrefix} ${trimmedDesc}`
+                : directionPrefix;
 
-      // Create all products first
-      for (const selectedClient of selectedClients) {
-        for (const product of selectedClient.products) {
-          try {
-            const productData: ProductCreate = {
-              name: product.name,
-              price: product.price,
-              count: product.count,
-              description: product.description,
-              from_location: Number(product.from_location),
-              to_location: Number(product.to_location),
-              client: selectedClient.client.id,
-              is_total_price: true
-            };
+              const productData: ProductCreate = {
+                name: product.name,
+                price: product.price,
+                count: product.count,
+                description: formattedDescription,
+                from_location: Number(product.from_location),
+                to_location: Number(product.to_location),
+                client: selectedClient.client.id,
+                is_total_price: true,
+              };
 
-            // Log product creation data
-            console.log('Creating product:', product.name);
-
-            // Create the product in the backend
-            const createdProduct = await freightApi.createProduct(productData);
-            console.log('Product created successfully:', createdProduct);
-
-            // Store the created product ID with its tempId
-            if (product.tempId) {
-              createdProductMap.set(product.tempId, createdProduct.id);
+              const createdProduct = await freightApi.createProduct(productData);
+              if (product.tempId && createdProduct?.id) {
+                createdProductMap.set(product.tempId, createdProduct.id);
+              }
+            } catch (productError) {
+              console.error('Error creating product:', productError);
+              messageApi.warning(`Failed to create product ${product.name} for client ${selectedClient.client.first_name}`);
             }
-          } catch (productError) {
-            console.error('Error creating product:', productError);
-            messageApi.warning(`Failed to create product ${product.name} for client ${selectedClient.client.first_name}`);
           }
         }
       }
 
-      console.log('All products created successfully');
-
-      // Format client as array of client IDs, which is what RaysCreate expects
-      const clientIds = selectedClients.map(client => client.client.id);
-
-      // Extract all created product IDs
+      const combinedClientEntries = [...activeOutboundClients, ...activeReturnClients];
+      const clientIds = Array.from(new Set(combinedClientEntries.map(entry => entry.client.id)));
       const createdProductIds = Array.from(createdProductMap.values());
 
-      // Ensure dp_currency is a plain string, not a type
-      // Create the payload with explicit types
-      // Calculate total price and extract locations from the first product
       let totalPrice = 0;
-      let firstFromLocId = null;
-      let firstToLocId = null;
-
-      selectedClients.forEach(client => {
-        client.products.forEach(product => {
+      combinedClientEntries.forEach(entry => {
+        entry.products.forEach(product => {
           totalPrice += Number(product.price);
-          if (!firstFromLocId) firstFromLocId = Number(product.from_location);
-          if (!firstToLocId) firstToLocId = Number(product.to_location);
         });
       });
 
-      // Find location names
-      const fromLocName = fromLocations.find((l: any) => l.id === firstFromLocId)?.name || '';
-      const toLocName = toLocations.find((l: any) => l.id === firstToLocId)?.name || '';
+      const fromLocName = fromLocations.find(l => l.id === firstFromLocId)?.name || '';
+      const toLocName = toLocations.find(l => l.id === firstToLocId)?.name || '';
 
-      // Find the selected driver object to check for additional ID fields
       const selectedDriverObj = drivers.find(d => Number(d.id) === Number(values.driver));
-      // In some contexts, the backend expects the driver_id (profile ID) instead of the user ID
-      const driverId = (selectedDriverObj as any)?.driver_id || (selectedDriverObj as any)?.driver?.id || Number(values.driver);
+      const driverId =
+        selectedDriverObj?.driver_id ||
+        selectedDriverObj?.driver?.id ||
+        Number(values.driver);
 
-      const payload: any = {
+      const payload: Record<string, unknown> = {
         driver: driverId,
         car: Number(values.car),
         fourgon: Number(values.fourgon),
-        client: clientIds, 
-        product_ids: createdProductIds, // <--- Send explicitly created products
+        client: clientIds,
+        product_ids: createdProductIds,
         price: totalPrice,
         dr_price: values.dr_price ? Number(values.dr_price) : 0,
         dp_price: Number(values.dp_price),
@@ -640,8 +1123,8 @@ const TripAdd: React.FC<TripAddProps> = ({
         count: values.count || 0,
         is_completed: false,
         client_completed: completedClientIds || [],
-        is_empty_outbound: values.is_empty_outbound || false,
-        is_empty_return: values.is_empty_return || false
+        is_empty_outbound: outboundState.isEmpty,
+        is_empty_return: returnState.isEmpty,
       };
 
       if (values.created_at) {
@@ -652,46 +1135,58 @@ const TripAdd: React.FC<TripAddProps> = ({
         payload.country = values.country;
       }
 
-      // Log the exact payload being sent
       console.log('SENDING EXACT PAYLOAD:', JSON.stringify(payload, null, 2));
 
       try {
-        // Use axiosInstance.post directly to avoid type issues
         const response = await axiosInstance.post('/rays/', payload);
         const raysResponse = response.data;
         console.log('Rays created successfully:', raysResponse);
 
         messageApi.success('Trip created successfully');
 
-        // Capture clients for the payment modal BEFORE resetting state
-        const clientsForPayment = selectedClients.map(sc => {
-          const clientExpectedTotal = sc.products.reduce(
+        // Group products by unique client ID for payment modal
+        const clientPaymentMap = new Map<number, { client: Client; products: ClientProduct[] }>();
+        combinedClientEntries.forEach(sc => {
+          if (sc.products.length === 0) return;
+          const existing = clientPaymentMap.get(sc.client.id);
+          if (existing) {
+            existing.products.push(...sc.products);
+          } else {
+            clientPaymentMap.set(sc.client.id, {
+              client: sc.client,
+              products: [...sc.products],
+            });
+          }
+        });
+
+        const clientsForPayment = Array.from(clientPaymentMap.values()).map(({ client, products }) => {
+          const clientExpectedTotal = products.reduce(
             (sum, product) => sum + Number(product.price || 0),
             0
           );
           return {
-            ...sc.client,
-            first_name: sc.client.company || sc.client.first_name || 'Mijoz',
-            director_name: `${sc.client.first_name || ''} ${sc.client.last_name || ''}`.trim(),
+            ...client,
+            first_name: client.company || client.first_name || 'Mijoz',
+            director_name: `${client.first_name || ''} ${client.last_name || ''}`.trim(),
             total_expected_amount_uzs: clientExpectedTotal,
             total_expected_amount_usd: clientExpectedTotal,
-            products: sc.products,
+            products,
           };
         });
 
         // Clear ALL data from localStorage after successful trip creation
         clearDraftFromStorage();
-        
+
         // Reset all state
         form.resetFields();
-        productForm.resetFields();
-        setSelectedClients([]);
+        outboundProductForm.resetFields();
+        returnProductForm.resetFields();
+        setOutboundState(createInitialDirectionState());
+        setReturnState(createInitialDirectionState());
         setCompletedClientIds([]);
-        setCurrentClientId(null);
 
         if (clientsForPayment.length > 0) {
           setPaymentClients(clientsForPayment);
-          // Open payment modal for the newly created rays
           setSelectedRaysId(raysResponse.id);
           setShowPaymentModal(true);
         } else {
@@ -699,23 +1194,25 @@ const TripAdd: React.FC<TripAddProps> = ({
             try {
               await axiosInstance.post(`${API_URLS.rays}${raysResponse.id}/${API_URLS.RAYS.COMPLETE_RACE}`);
               messageApi.success("Reys muvaffaqiyatli yakunlandi va tarixga qo'shildi!");
-            } catch (err: any) {
+            } catch (err: unknown) {
               console.warn("Could not auto-complete trip:", err);
               messageApi.info("Reys yaratildi.");
             }
           }
           if (onSuccess) onSuccess();
         }
-      } catch (apiError: any) {
-        console.error('API Error:', apiError.response?.status, apiError.response?.data);
-        // Show specific error from API if available
-        if (apiError.response?.data?.dp_currency) {
-          messageApi.error(`Currency error: ${apiError.response.data.dp_currency.join(', ')}`);
+      } catch (apiError: unknown) {
+        const typedError = apiError as {
+          response?: { status?: number; data?: { dp_currency?: string[] } };
+          message?: string;
+        };
+        console.error('API Error:', typedError.response?.status, typedError.response?.data);
+        if (typedError.response?.data?.dp_currency) {
+          messageApi.error(`Currency error: ${typedError.response.data.dp_currency.join(', ')}`);
         } else {
-          messageApi.error(apiError.message || 'Failed to create trip');
+          messageApi.error(typedError.message || 'Failed to create trip');
         }
       }
-
     } catch (error) {
       console.error('Submit Error:', error);
       messageApi.error(error instanceof Error ? error.message : 'Failed to create trip');
@@ -733,145 +1230,78 @@ const TripAdd: React.FC<TripAddProps> = ({
     );
   }
 
-  const clientTabs = selectedClients.map((clientData, index) => {
-    return {
-      key: index.toString(),
-      label: (
-        <span>
-          {clientData.client.company || `${clientData.client.first_name} ${clientData.client.last_name}`}
-          <Tag
-            color="blue"
-            style={{ marginLeft: 8 }}
-          >
-            {clientData.products.length}
-          </Tag>
-        </span>
-      ),
-      children: (
-        <div key={`client-tab-${index}`}>
-          <div className="client-info" style={{ marginBottom: 16 }}>
+  const totalUniqueClients = new Set([
+    ...activeOutboundClients.map(c => c.client.id),
+    ...activeReturnClients.map(c => c.client.id),
+  ]).size;
+
+  const totalProductsCount =
+    activeOutboundClients.reduce((sum, client) => sum + client.products.length, 0) +
+    activeReturnClients.reduce((sum, client) => sum + client.products.length, 0);
+
+  const totalTripPrice =
+    activeOutboundClients.reduce(
+      (sum, client) => sum + client.products.reduce((pSum, p) => pSum + (Number(p.price) || 0), 0),
+      0
+    ) +
+    activeReturnClients.reduce(
+      (sum, client) => sum + client.products.reduce((pSum, p) => pSum + (Number(p.price) || 0), 0),
+      0
+    );
+
+  const submitHint = getSubmitHint();
+
+  const renderDirectionSummary = (direction: TripDirection, dirState: DirectionState) => {
+    const isOutbound = direction === 'outbound';
+    const label = isOutbound ? 'Borish' : 'Qaytish';
+    const tagColor = isOutbound ? 'orange' : 'purple';
+    const emptyText = isOutbound ? "Borishda bo'sh (pustoy)" : "Qaytishda bo'sh (pustoy)";
+
+    if (dirState.isEmpty) {
+      const fromName = fromLocations.find(l => l.id === dirState.emptyFromLocation)?.name;
+      const toName = toLocations.find(l => l.id === dirState.emptyToLocation)?.name;
+      return (
+        <div style={{ marginBottom: 16 }}>
+          <Divider orientation="left">
             <Space>
-              <UserOutlined />
-              <Text strong>{clientData.client.company || `${clientData.client.first_name} ${clientData.client.last_name}`}</Text>
-              <Text>({clientData.client.number})</Text>
-              <Button
-                type="text"
-                danger
-                onClick={() => handleRemoveClient(index)}
-              >
-                O`chirish
-              </Button>
+              <Text strong>{label}</Text>
+              <Tag color={tagColor}>{emptyText}</Tag>
+              {fromName && toName && (
+                <Tag color="blue">
+                  {fromName} <ArrowRightOutlined /> {toName}
+                </Tag>
+              )}
             </Space>
-          </div>
+          </Divider>
+        </div>
+      );
+    }
 
-          <Card title="Mahsulot qo'shish" size="small" variant="borderless" style={{ marginBottom: 16, background: '#fcfcfc', border: '1px solid #f0f0f0', borderRadius: 8 }}>
-            <Form
-              form={productForm}
-              name="product-form"
-              layout="vertical"
-              onFinish={handleAddProduct}
-            >
-              <Row gutter={[12, 12]}>
-                <Col span={24} sm={12}>
-                  <Form.Item
-                    name="name"
-                    label="Mahsulot nomi"
-                    rules={[{ required: true, message: 'Mahsulot nomini kiriting!' }]}
-                  >
-                    <Input placeholder="Mahsulot nomi" />
-                  </Form.Item>
-                </Col>
+    if (dirState.selectedClients.length === 0) return null;
 
-                <Col span={12} sm={6}>
-                  <Form.Item
-                    name="price"
-                    label="Narxi (so'mda)"
-                    rules={[{ required: true, message: 'Narxni kiriting!' }]}
-                  >
-                    <InputNumber
-                      placeholder="Narx"
-                      min={0}
-                      style={{ width: '100%' }}
-                      formatter={value => `${value}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
-                      parser={value => (value ? value.replace(/\$\s?|(,*)/g, '') : '') as any}
-                    />
-                  </Form.Item>
-                </Col>
+    return (
+      <div style={{ marginBottom: 16 }}>
+        <Divider orientation="left">
+          <Space>
+            <Text strong>{label}</Text>
+            <Tag color="green">Yuk bilan</Tag>
+          </Space>
+        </Divider>
 
-                <Col span={12} sm={6}>
-                  <Form.Item
-                    name="count"
-                    label="Kubi"
-                    rules={[{ required: true, message: 'Kubini kiriting!' }]}
-                  >
-                    <InputNumber
-                      placeholder="Kubi"
-                      min={1}
-                      style={{ width: '100%' }}
-                    />
-                  </Form.Item>
-                </Col>
-              </Row>
+        {dirState.selectedClients.map((clientData, clientIdx) => (
+          <div key={`${direction}-${clientData.client.id}`} style={{ marginBottom: 16 }}>
+            <div style={{ marginBottom: 8 }}>
+              <Space>
+                <UserOutlined />
+                <Text strong>{formatClientLabel(clientData.client)}</Text>
+                <Text>({clientData.client.number})</Text>
+                <Tag color={clientData.products.length > 0 ? 'green' : 'red'}>
+                  {clientData.products.length} mahsulot
+                </Tag>
+              </Space>
+            </div>
 
-              <Row gutter={[12, 12]}>
-                <Col span={24} sm={12}>
-                  <Form.Item
-                    name="from_location"
-                    label="Qayerdan"
-                    rules={[{ required: true, message: 'Please select origin location' }]}
-                  >
-                    <Select placeholder="Select origin location">
-                      {fromLocations.map(location => (
-                        <Option key={location.id} value={location.id}>
-                          {location.name}
-                        </Option>
-                      ))}
-                    </Select>
-                  </Form.Item>
-                </Col>
-
-                <Col span={24} sm={12}>
-                  <Form.Item
-                    name="to_location"
-                    label="Qayerga"
-                    rules={[{ required: true, message: 'Please select destination location' }]}
-                  >
-                    <Select placeholder="Select destination location">
-                      {toLocations.map(location => (
-                        <Option key={location.id} value={location.id}>
-                          {location.name}
-                        </Option>
-                      ))}
-                    </Select>
-                  </Form.Item>
-                </Col>
-              </Row>
-
-              <Row gutter={[12, 12]}>
-                <Col span={24}>
-                  <Form.Item
-                    name="description"
-                    label="Izoh"
-                  >
-                    <TextArea placeholder="Izoh" rows={2} />
-                  </Form.Item>
-                </Col>
-              </Row>
-
-              <Form.Item style={{ marginBottom: 0 }}>
-                <Button
-                  type="primary"
-                  htmlType="submit"
-                  icon={<PlusOutlined />}
-                >
-                  Mahsulot qo`shish
-                </Button>
-              </Form.Item>
-            </Form>
-          </Card>
-
-          {clientData.products.length > 0 ? (
-            <Card title="Qo'shilgan mahsulotlar" size="small" style={{ marginTop: 12 }}>
+            {clientData.products.length > 0 ? (
               <Table
                 size="small"
                 scroll={{ x: 500 }}
@@ -890,8 +1320,8 @@ const TripAdd: React.FC<TripAddProps> = ({
                     dataIndex: 'price',
                     key: 'price',
                     align: 'right',
-                    width: 120,
-                    render: (price) => <span style={{ whiteSpace: 'nowrap' }}>{Number(price).toLocaleString()} so'm</span>,
+                    width: 130,
+                    render: (price) => <span style={{ whiteSpace: 'nowrap' }}>{Number(price).toLocaleString()} so&apos;m</span>,
                   },
                   {
                     title: 'Kubi',
@@ -905,21 +1335,21 @@ const TripAdd: React.FC<TripAddProps> = ({
                     title: 'Umumiy',
                     key: 'total',
                     align: 'right',
-                    width: 130,
-                    render: (_, record) => <span style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{Number(record.price).toLocaleString()} so'm</span>,
+                    width: 140,
+                    render: (_, record) => <span style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{Number(record.price).toLocaleString()} so&apos;m</span>,
                   },
                   {
                     title: 'Amallar',
                     key: 'action',
                     align: 'center',
                     width: 75,
-                    render: (_, record, productIndex) => (
+                    render: (_, _record, productIndex) => (
                       <Button
                         type="text"
                         danger
                         size="small"
                         icon={<DeleteOutlined />}
-                        onClick={() => handleRemoveProduct(index, productIndex)}
+                        onClick={() => handleRemoveProduct(direction, clientIdx, productIndex)}
                       >
                         O`chirish
                       </Button>
@@ -928,8 +1358,8 @@ const TripAdd: React.FC<TripAddProps> = ({
                 ]}
                 pagination={false}
                 summary={(pageData) => {
-                  const totalPrice = pageData.reduce((sum, current) => sum + (Number(current.price) || 0), 0);
-                  const totalCount = pageData.reduce((sum, current) => sum + (Number(current.count) || 0), 0);
+                  const totalPrice = pageData.reduce((sum, item) => sum + (Number(item.price) || 0), 0);
+                  const totalCount = pageData.reduce((sum, item) => sum + (Number(item.count) || 0), 0);
                   return (
                     <Table.Summary.Row style={{ background: '#fafafa', fontWeight: 600 }}>
                       <Table.Summary.Cell index={0} colSpan={2}>
@@ -940,7 +1370,7 @@ const TripAdd: React.FC<TripAddProps> = ({
                       </Table.Summary.Cell>
                       <Table.Summary.Cell index={3} align="right">
                         <Text strong style={{ whiteSpace: 'nowrap', color: '#1677ff' }}>
-                          {totalPrice.toLocaleString()} so'm
+                          {totalPrice.toLocaleString()} so&apos;m
                         </Text>
                       </Table.Summary.Cell>
                       <Table.Summary.Cell index={4} />
@@ -948,14 +1378,20 @@ const TripAdd: React.FC<TripAddProps> = ({
                   );
                 }}
               />
-            </Card>
-          ) : (
-            <Empty description="Hali mahsulot qo'shilmagan" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-          )}
-        </div>
-      )
-    };
-  });
+            ) : (
+              <Empty description="Hali mahsulot qo'shilmagan" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+            )}
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const showSummaryCard =
+    outboundState.isEmpty ||
+    returnState.isEmpty ||
+    outboundState.selectedClients.length > 0 ||
+    returnState.selectedClients.length > 0;
 
   return (
     <div className="trip-form-container">
@@ -982,13 +1418,11 @@ const TripAdd: React.FC<TripAddProps> = ({
                   required: '${label} kiritilishi shart!',
                   types: {
                     number: '${label} raqam bo\'lishi kerak!',
-                  }
+                  },
                 }}
                 initialValues={{
                   count: 0,
                   is_completed: false,
-                  is_empty_outbound: false,
-                  is_empty_return: false
                 }}
               >
                 <Row gutter={[12, 12]}>
@@ -998,7 +1432,7 @@ const TripAdd: React.FC<TripAddProps> = ({
                       label="Haydovchi"
                       rules={[
                         { required: true },
-                        { type: 'number', transform: (value) => Number(value) }
+                        { type: 'number', transform: (value) => Number(value) },
                       ]}
                     >
                       <Select placeholder="Haydovchi tanlang">
@@ -1069,8 +1503,8 @@ const TripAdd: React.FC<TripAddProps> = ({
                       <InputNumber
                         min={0}
                         style={{ width: '100%' }}
-                        formatter={value => `${value}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
-                        parser={value => (value ? value.replace(/\$\s?|(,*)/g, '') : '') as any}
+                        formatter={formatNumberInput}
+                        parser={parseNumberInput}
                       />
                     </Form.Item>
                   </Col>
@@ -1083,8 +1517,8 @@ const TripAdd: React.FC<TripAddProps> = ({
                       <InputNumber
                         min={0}
                         style={{ width: '100%' }}
-                        formatter={value => `${value}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}
-                        parser={value => (value ? value.replace(/\$\s?|(,*)/g, '') : '') as any}
+                        formatter={formatNumberInput}
+                        parser={parseNumberInput}
                       />
                     </Form.Item>
                   </Col>
@@ -1147,15 +1581,33 @@ const TripAdd: React.FC<TripAddProps> = ({
                 </Row>
 
                 <Row gutter={[12, 12]}>
-                  <Col span={12}>
-                    <Form.Item name="is_empty_outbound" valuePropName="checked">
-                      <Checkbox>Borishda bo'sh (pustoy)</Checkbox>
-                    </Form.Item>
-                  </Col>
-                  <Col span={12}>
-                    <Form.Item name="is_empty_return" valuePropName="checked">
-                      <Checkbox>Qaytishda bo'sh (pustoy)</Checkbox>
-                    </Form.Item>
+                  <Col span={24}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: 8,
+                        padding: '8px 12px',
+                        background: '#fafafa',
+                        border: '1px solid #f0f0f0',
+                        borderRadius: 6,
+                        marginBottom: 16,
+                      }}
+                    >
+                      <Space size={6}>
+                        <Text type="secondary">Borish:</Text>
+                        <Tag color={outboundState.isEmpty ? 'orange' : 'green'} style={{ margin: 0 }}>
+                          {outboundState.isEmpty ? "Bo'sh (pustoy)" : 'Yuk bilan'}
+                        </Tag>
+                      </Space>
+                      <Space size={6}>
+                        <Text type="secondary">Qaytish:</Text>
+                        <Tag color={returnState.isEmpty ? 'purple' : 'green'} style={{ margin: 0 }}>
+                          {returnState.isEmpty ? "Bo'sh (pustoy)" : 'Yuk bilan'}
+                        </Tag>
+                      </Space>
+                    </div>
                   </Col>
                 </Row>
 
@@ -1191,6 +1643,15 @@ const TripAdd: React.FC<TripAddProps> = ({
                   </Col>
                 </Row>
 
+                {submitHint && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    message={submitHint}
+                    style={{ marginBottom: 12 }}
+                  />
+                )}
+
                 <Form.Item>
                   <Button
                     type="primary"
@@ -1199,7 +1660,7 @@ const TripAdd: React.FC<TripAddProps> = ({
                     loading={loading}
                     block
                     size="large"
-                    disabled={selectedClients.length === 0 || !selectedClients.some(c => c.products.length > 0)}
+                    disabled={!canSubmit}
                     style={autoCompleteToHistory ? { background: '#52c41a', borderColor: '#52c41a' } : {}}
                   >
                     {autoCompleteToHistory ? "Eski reysni tarixga saqlash" : "Reys qo`shish"}
@@ -1235,165 +1696,80 @@ const TripAdd: React.FC<TripAddProps> = ({
           </Col>
 
           <Col span={24} lg={13} xl={14}>
-            <Card title="Mijozlar va Mahsulotlar" variant="borderless" style={{ marginBottom: 16 }}>
-              <Form.Item
-                label="Mijoz qo'shish"
-              >
-                <Select
-                  placeholder="Mijoz tanlang"
-                  showSearch
-                  style={{ width: '100%' }}
-                  optionFilterProp="children"
-                  onChange={handleAddClient}
-                  value={undefined}
-                >
-                  {clients.map(client => (
-                    <Option
-                      key={client.id}
-                      value={client.id}
-                      disabled={selectedClients.some(c => c.client.id === client.id)}
-                    >
-                      {client.company || `${client.first_name} ${client.last_name}`} ({client.number})
-                    </Option>
-                  ))}
-                </Select>
-              </Form.Item>
+            <TripDirectionCard
+              direction="outbound"
+              title="Borish"
+              emptyTagColor="orange"
+              emptyBadgeText="Borishda pustoy"
+              requireEmptyRoute={bothEmpty}
+              state={outboundState}
+              productForm={outboundProductForm}
+              clients={clients}
+              fromLocations={fromLocations}
+              toLocations={toLocations}
+              onToggleMode={(isEmpty) => handleToggleMode('outbound', isEmpty)}
+              onEmptyRouteChange={(field, value) => handleEmptyRouteChange('outbound', field, value)}
+              onAddClient={(clientId) => handleAddClient('outbound', clientId)}
+              onRemoveClient={(idx) => handleRemoveClient('outbound', idx)}
+              onTabChange={(key) => handleTabChange('outbound', key)}
+              onTabClick={(clientId) => handleTabClick('outbound', clientId)}
+              onAddProduct={(vals) => handleAddProduct('outbound', vals)}
+              onRemoveProduct={(cIdx, pIdx) => handleRemoveProduct('outbound', cIdx, pIdx)}
+            />
 
-              {selectedClients.length > 0 ? (
-                <div className="client-tabs">
-                  <Tabs
-                    activeKey={activeTabKey}
-                    onChange={handleTabChange}
-                    type="card"
-                    items={clientTabs}
-                    onTabClick={(key) => setCurrentClientId(selectedClients[parseInt(key)].client.id)}
-                  />
-                </div>
-              ) : (
-                <Empty
-                  description="Hali mijozlar qo'shilmagan. Yuqoridagi ro'yxatdan mijoz tanlang."
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                />
-              )}
-            </Card>
+            <TripDirectionCard
+              direction="return"
+              title="Qaytish"
+              emptyTagColor="purple"
+              emptyBadgeText="Qaytishda pustoy"
+              requireEmptyRoute={bothEmpty && !(outboundState.emptyFromLocation && outboundState.emptyToLocation)}
+              state={returnState}
+              productForm={returnProductForm}
+              clients={clients}
+              fromLocations={fromLocations}
+              toLocations={toLocations}
+              onToggleMode={(isEmpty) => handleToggleMode('return', isEmpty)}
+              onEmptyRouteChange={(field, value) => handleEmptyRouteChange('return', field, value)}
+              onAddClient={(clientId) => handleAddClient('return', clientId)}
+              onRemoveClient={(idx) => handleRemoveClient('return', idx)}
+              onTabChange={(key) => handleTabChange('return', key)}
+              onTabClick={(clientId) => handleTabClick('return', clientId)}
+              onAddProduct={(vals) => handleAddProduct('return', vals)}
+              onRemoveProduct={(cIdx, pIdx) => handleRemoveProduct('return', cIdx, pIdx)}
+            />
           </Col>
         </Row>
 
-        {selectedClients.length > 0 && (
-          <Card title="Barcha tanlangan mijozlar va mahsulotlar" style={{ marginTop: 16 }}>
-            {selectedClients.map((clientData) => (
-              <div key={clientData.client.id} style={{ marginBottom: 16 }}>
-                <Divider orientation="left">
-                  <Space>
-                    <UserOutlined />
-                    <Text strong>{clientData.client.company || `${clientData.client.first_name} ${clientData.client.last_name}`}</Text>
-                    <Text>({clientData.client.number})</Text>
-                    <Tag color={clientData.products.length > 0 ? 'green' : 'red'}>
-                      {clientData.products.length} mahsulot
-                    </Tag>
-                  </Space>
-                </Divider>
-
-                {clientData.products.length > 0 ? (
-                  <Table
-                    size="small"
-                    scroll={{ x: 500 }}
-                    dataSource={clientData.products}
-                    rowKey={(record) => record.tempId}
-                    columns={[
-                      {
-                        title: 'Mahsulot nomi',
-                        dataIndex: 'name',
-                        key: 'name',
-                        ellipsis: true,
-                        render: (name) => <span style={{ fontWeight: 500 }}>{name}</span>,
-                      },
-                      {
-                        title: 'Narxi',
-                        dataIndex: 'price',
-                        key: 'price',
-                        align: 'right',
-                        width: 130,
-                        render: (price) => <span style={{ whiteSpace: 'nowrap' }}>{Number(price).toLocaleString()} so'm</span>,
-                      },
-                      {
-                        title: 'Kubi',
-                        dataIndex: 'count',
-                        key: 'count',
-                        align: 'center',
-                        width: 80,
-                        render: (count) => <span style={{ whiteSpace: 'nowrap' }}>{count}</span>,
-                      },
-                      {
-                        title: 'Umumiy',
-                        key: 'total',
-                        align: 'right',
-                        width: 140,
-                        render: (_, record) => <span style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{Number(record.price).toLocaleString()} so'm</span>,
-                      },
-                      {
-                        title: 'Amallar',
-                        key: 'action',
-                        align: 'center',
-                        width: 75,
-                        render: (_, record, productIndex) => (
-                          <Button
-                            type="text"
-                            danger
-                            size="small"
-                            icon={<DeleteOutlined />}
-                            onClick={() => handleRemoveProduct(selectedClients.findIndex(c => c.client.id === clientData.client.id), productIndex)}
-                          >
-                            O`chirish
-                          </Button>
-                        ),
-                      },
-                    ]}
-                    pagination={false}
-                    summary={(pageData) => {
-                      const totalPrice = pageData.reduce((sum, item) => sum + (Number(item.price) || 0), 0);
-                      const totalCount = pageData.reduce((sum, item) => sum + (Number(item.count) || 0), 0);
-                      return (
-                        <Table.Summary.Row style={{ background: '#fafafa', fontWeight: 600 }}>
-                          <Table.Summary.Cell index={0} colSpan={2}>
-                            <Text strong style={{ whiteSpace: 'nowrap' }}>Jami:</Text>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={2} align="center">
-                            <Text strong style={{ whiteSpace: 'nowrap' }}>{totalCount}</Text>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={3} align="right">
-                            <Text strong style={{ whiteSpace: 'nowrap', color: '#1677ff' }}>
-                              {totalPrice.toLocaleString()} so'm
-                            </Text>
-                          </Table.Summary.Cell>
-                          <Table.Summary.Cell index={4} />
-                        </Table.Summary.Row>
-                      );
-                    }}
-                  />
-                ) : (
-                  <Empty description="Hali mahsulot qo'shilmagan" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-                )}
-              </div>
-            ))}
+        {showSummaryCard && (
+          <Card title="Barcha tanlangan yo'nalishlar, mijozlar va mahsulotlar" style={{ marginTop: 16 }}>
+            {renderDirectionSummary('outbound', outboundState)}
+            {renderDirectionSummary('return', returnState)}
 
             <Divider orientation="left">Jami ma`lumotlar</Divider>
             <Row gutter={[16, 16]}>
-              <Col span={8}>
+              <Col span={24} sm={8}>
                 <Card>
                   <Statistic
                     title="Mijozlar soni"
-                    value={selectedClients.length}
+                    value={totalUniqueClients}
                     prefix={<UserOutlined />}
                   />
                 </Card>
               </Col>
-              <Col span={8}>
+              <Col span={24} sm={8}>
                 <Card>
                   <Statistic
                     title="Mahsulotlar soni"
-                    value={selectedClients.reduce((sum, client) => sum + client.products.length, 0)}
+                    value={totalProductsCount}
                     prefix={<ShoppingCartOutlined />}
+                  />
+                </Card>
+              </Col>
+              <Col span={24} sm={8}>
+                <Card>
+                  <Statistic
+                    title="Umumiy summa"
+                    value={`${totalTripPrice.toLocaleString()} so'm`}
                   />
                 </Card>
               </Col>
@@ -1416,7 +1792,7 @@ const TripAdd: React.FC<TripAddProps> = ({
             try {
               await axiosInstance.post(`${API_URLS.rays}${tripId}/${API_URLS.RAYS.COMPLETE_RACE}`);
               messageApi.success("Eski reys muvaffaqiyatli yakunlandi va tarixga qo'shildi!");
-            } catch (err: any) {
+            } catch (err: unknown) {
               console.warn("Could not auto-complete trip:", err);
               messageApi.info("Reys yaratildi. To'lov to'liq tasdiqlangach, uni reyslar bo'limidan yakunlashingiz mumkin.");
             }
@@ -1424,13 +1800,6 @@ const TripAdd: React.FC<TripAddProps> = ({
 
           if (onSuccess) onSuccess();
         }}
-      />
-      <Modal
-        title="Yangi mijoz qo'shish"
-        open={false} // This was isClientModalVisible in the source but I see it twice? 
-        // Actually I'll keep the logic if I find where isClientModalVisible is used.
-        // I don't see handleClientModalOk and other modal logic in the full file? 
-        // Wait, did I miss some lines? 
       />
     </div>
   )

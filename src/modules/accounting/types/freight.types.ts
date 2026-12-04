@@ -23,6 +23,8 @@ export interface RaysCreate {
   driver_expense?: number;
   dp_currency?: 'USD' | 'UZS' | 'RUB' | 'EUR' | 'KZT';
   dp_information?: string;
+  from1?: string;
+  to_go?: string;
   kilometer?: number;
   count?: number;
   is_completed?: boolean;
@@ -41,6 +43,7 @@ export interface ProductCreate {
   is_busy?: boolean;
   is_delivered?: boolean;
   client?: number;
+  rays?: number;
   from_location?: number;
   to_location?: number;
   is_total_price?: boolean;
