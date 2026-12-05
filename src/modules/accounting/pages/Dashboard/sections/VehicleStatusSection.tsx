@@ -1,5 +1,5 @@
 import React from 'react';
-import { Card, Row, Col, Statistic, Progress, Empty, Spin } from 'antd';
+import { Card, Statistic, Progress, Empty, Spin } from 'antd';
 import { 
     CarOutlined, 
     CheckCircleOutlined,
@@ -36,53 +36,47 @@ const VehicleStatusSection = () => {
         }
 
         return (
-            <Row gutter={[24, 24]}>
-                <Col xs={24} sm={8}>
-                    <Card className="status-card">
-                        <Statistic 
-                            title="Jami transport"
-                            value={totalCars}
-                            prefix={<CarOutlined />}
-                            valueStyle={{ color: '#1890ff' }}
-                        />
-                        <Progress 
-                            percent={100}
-                            status="active"
-                            strokeColor="#1890ff"
-                        />
-                    </Card>
-                </Col>
-                <Col xs={24} sm={8}>
-                    <Card className="status-card">
-                        <Statistic 
-                            title="Bo'sh transport"
-                            value={availableCount}
-                            prefix={<CheckCircleOutlined />}
-                            valueStyle={{ color: '#52c41a' }}
-                        />
-                        <Progress 
-                            percent={availablePercent}
-                            status="success"
-                            strokeColor="#52c41a"
-                        />
-                    </Card>
-                </Col>
-                <Col xs={24} sm={8}>
-                    <Card className="status-card">
-                        <Statistic 
-                            title="Yo'ldagi transport"
-                            value={inRaysCount}
-                            prefix={<ClockCircleOutlined />}
-                            valueStyle={{ color: '#faad14' }}
-                        />
-                        <Progress 
-                            percent={inRaysPercent}
-                            status="active"
-                            strokeColor="#faad14"
-                        />
-                    </Card>
-                </Col>
-            </Row>
+            <div className="vehicle-status-grid">
+                <Card className="status-card vehicle-status-card vehicle-status-card--total">
+                    <Statistic 
+                        title="Jami transport"
+                        value={totalCars}
+                        prefix={<CarOutlined />}
+                        valueStyle={{ color: '#1890ff' }}
+                    />
+                    <Progress 
+                        percent={100}
+                        status="active"
+                        strokeColor="#1890ff"
+                    />
+                </Card>
+                <Card className="status-card vehicle-status-card vehicle-status-card--available">
+                    <Statistic 
+                        title="Bo'sh transport"
+                        value={availableCount}
+                        prefix={<CheckCircleOutlined />}
+                        valueStyle={{ color: '#52c41a' }}
+                    />
+                    <Progress 
+                        percent={availablePercent}
+                        status="success"
+                        strokeColor="#52c41a"
+                    />
+                </Card>
+                <Card className="status-card vehicle-status-card vehicle-status-card--in-rays">
+                    <Statistic 
+                        title="Yo'ldagi transport"
+                        value={inRaysCount}
+                        prefix={<ClockCircleOutlined />}
+                        valueStyle={{ color: '#faad14' }}
+                    />
+                    <Progress 
+                        percent={inRaysPercent}
+                        status="active"
+                        strokeColor="#faad14"
+                    />
+                </Card>
+            </div>
         );
     };
 

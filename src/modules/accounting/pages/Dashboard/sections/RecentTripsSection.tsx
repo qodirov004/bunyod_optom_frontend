@@ -98,7 +98,7 @@ console.log(trips);
                 pagination={false}
                 className="dashboard-table"
                 size="middle"
-                scroll={{ x: 900 }}
+                scroll={{ x: 620 }}
             />
         );
     };
